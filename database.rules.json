@@ -1,0 +1,15 @@
+{
+  "rules": {
+    "rooms": {
+      "$roomCode": {
+        ".read": true,
+        ".write": true,
+        ".indexOn": ["lastActivity"]
+      }
+    },
+    "metrics": {
+      ".read": true,
+      ".write": true
+    }
+  }
+}
