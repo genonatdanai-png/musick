@@ -1,0 +1,15 @@
+{
+  "name": "musick-party",
+  "version": "1.0.0",
+  "description": "MusicK Party — Zero-signup collaborative YouTube music queue with QR code, real-time sync, Audio Tuner, A4 QR Poster & Party Recap Card",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.0"
+  }
+}
