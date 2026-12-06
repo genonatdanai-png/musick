@@ -1,5 +1,5 @@
-// MusicK Party — 100% Static HTML + Firebase Realtime Database Edition
-// Works on GitHub Pages, Netlify, Cloudflare Pages, Vercel (with Local Demo fallback when Firebase config is empty)
+// MusicK Party — 3-Screen Static Edition (Admin Deck + Singer Stage Screen + Guest Mobile)
+// Synced in real time via Firebase Realtime Database (with Local Demo BroadcastChannel fallback)
 
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
 import {
@@ -29,18 +29,18 @@ const state = {
   db: null,
   unsubscribers: [],
   bc: typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('musick_local_demo') : null,
-  role: null,
+  role: null, // 'host' | 'stage' | 'guest'
   roomCode: null,
   hostToken: null,
   nickname: localStorage.getItem('musick_nickname') || '',
   room: null,
   syncInterval: null,
   qrDataUrl: '',
-  activeQueueTab: 'upnext',
   recapThemeIndex: 0,
   wakeLock: null,
   deferredPwaPrompt: null,
   ytPlayer: null,
+  ytMountId: null,
   loadedTrackId: null,
   isMuted: false,
   vizTimer: null,
@@ -51,7 +51,7 @@ sessionStorage.setItem('musick_client_id', state.clientId);
 const $ = (id) => document.getElementById(id);
 const t = (key) => (window.MUSICK_I18N[state.lang] && window.MUSICK_I18N[state.lang][key]) || key;
 
-// ==================== INIT FIREBASE OR LOCAL DEMO ====================
+// ==================== INIT BACKEND ====================
 function initBackend() {
   const cfg = window.MUSICK_FIREBASE_CONFIG || {};
   if (cfg.apiKey && cfg.databaseURL && cfg.projectId) {
@@ -63,7 +63,7 @@ function initBackend() {
       $('demo-mode-banner').classList.add('hidden');
       return;
     } catch (err) {
-      console.error('Firebase init failed, falling back to local demo:', err);
+      console.error('Firebase init failed, using Local Demo:', err);
     }
   }
   state.useFirebase = false;
@@ -101,9 +101,7 @@ function filterProfanity(text) {
 
 function generateRoomCode() {
   let code = '';
-  for (let i = 0; i < 5; i++) {
-    code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
-  }
+  for (let i = 0; i < 5; i++) code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
   return code;
 }
 
@@ -114,10 +112,8 @@ function randomToken() {
 function getBaseUrl() {
   return `${location.origin}${location.pathname}`;
 }
-
-function getRoomJoinUrl(code) {
-  return `${getBaseUrl()}#/r/${code}`;
-}
+function getRoomJoinUrl(code) { return `${getBaseUrl()}#/r/${code}`; }
+function getStageUrl(code) { return `${getBaseUrl()}#/stage/${code}`; }
 
 function applyFairQueue(queue) {
   if (!Array.isArray(queue) || queue.length <= 2) return queue;
@@ -125,10 +121,7 @@ function applyFairQueue(queue) {
   const order = [];
   for (const item of queue) {
     const key = item.addedByClientId || item.addedBy || 'anon';
-    if (!buckets.has(key)) {
-      buckets.set(key, []);
-      order.push(key);
-    }
+    if (!buckets.has(key)) { buckets.set(key, []); order.push(key); }
     buckets.get(key).push(item);
   }
   const result = [];
@@ -161,9 +154,7 @@ function extractYouTubeVideoId(input) {
       const v = url.searchParams.get('v');
       if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
       const parts = url.pathname.split('/').filter(Boolean);
-      if (['embed', 'shorts', 'live', 'v'].includes(parts[0]) && /^[a-zA-Z0-9_-]{11}$/.test(parts[1] || '')) {
-        return parts[1];
-      }
+      if (['embed', 'shorts', 'live', 'v'].includes(parts[0]) && /^[a-zA-Z0-9_-]{11}$/.test(parts[1] || '')) return parts[1];
     }
   } catch (_) {}
   const match = trimmed.match(/(?:v=|\/embed\/|\/shorts\/|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
@@ -206,7 +197,7 @@ function applyI18n() {
     const key = el.getAttribute('data-i18n-placeholder');
     if (key) el.setAttribute('placeholder', t(key));
   });
-  if (state.room) renderRoomUI();
+  if (state.room) renderActiveView();
 }
 
 function toggleLang() {
@@ -216,20 +207,18 @@ function toggleLang() {
 }
 
 function showView(viewId) {
-  ['view-landing', 'view-guest-join', 'view-room'].forEach((id) => {
+  ['view-landing', 'view-guest-join', 'view-room', 'view-stage'].forEach((id) => {
     $(id).classList.toggle('hidden', id !== viewId);
   });
-  if (viewId !== 'view-room') document.body.classList.remove('tv-mode');
 }
 
 function openModal(id) { $(id).classList.remove('hidden'); }
 function closeModal(id) { $(id).classList.add('hidden'); }
 
-// ==================== DATA ADAPTER (FIREBASE + LOCAL DEMO) ====================
+// ==================== DATA ADAPTER ====================
 function normalizeRoom(raw) {
   if (!raw) return null;
-  const participantsObj = raw.participants || {};
-  const participants = Object.values(participantsObj);
+  const participants = Object.values(raw.participants || {});
   return {
     code: raw.code,
     name: raw.name || 'MusicK Party',
@@ -237,6 +226,7 @@ function normalizeRoom(raw) {
     createdAt: raw.createdAt || Date.now(),
     lastActivity: raw.lastActivity || Date.now(),
     locked: Boolean(raw.locked),
+    announcement: raw.announcement || '',
     settings: {
       fairQueue: true,
       rhythmLights: 'medium',
@@ -266,7 +256,6 @@ function normalizeRoom(raw) {
   };
 }
 
-// Local Demo Storage helpers
 function localReadRoom(code) {
   try { return JSON.parse(localStorage.getItem(`musick_demo_room_${code}`) || 'null'); } catch (_) { return null; }
 }
@@ -276,11 +265,11 @@ function localWriteRoom(code, roomObj) {
   if (state.bc) state.bc.postMessage({ type: 'room_updated', code });
   if (state.roomCode === code) {
     state.room = normalizeRoom(roomObj);
-    renderRoomUI();
+    renderActiveView();
   }
 }
 
-async function dbCreateRoom(name, nickname) {
+async function dbCreateRoom(name) {
   const code = generateRoomCode();
   const hostToken = randomToken();
   const roomObj = {
@@ -290,17 +279,11 @@ async function dbCreateRoom(name, nickname) {
     createdAt: Date.now(),
     lastActivity: Date.now(),
     locked: false,
+    announcement: '',
     settings: {
-      fairQueue: true,
-      rhythmLights: 'medium',
-      messagesEnabled: true,
-      emojisEnabled: true,
-      messagePosition: 'bottom',
-      messageStyle: 'popup',
-      profanityFilter: true,
-      volumeCap: 100,
-      autoFade: true,
-      playbackSpeed: 1,
+      fairQueue: true, rhythmLights: 'medium', messagesEnabled: true, emojisEnabled: true,
+      messagePosition: 'bottom', messageStyle: 'popup', profanityFilter: true,
+      volumeCap: 100, autoFade: true, playbackSpeed: 1,
     },
     currentTrack: null,
     queue: [],
@@ -310,12 +293,8 @@ async function dbCreateRoom(name, nickname) {
     kicked: {},
     stats: { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {} },
   };
-
-  if (state.useFirebase) {
-    await set(ref(state.db, `rooms/${code}`), roomObj);
-  } else {
-    localWriteRoom(code, roomObj);
-  }
+  if (state.useFirebase) await set(ref(state.db, `rooms/${code}`), roomObj);
+  else localWriteRoom(code, roomObj);
   return { code, hostToken, room: roomObj };
 }
 
@@ -333,11 +312,8 @@ async function dbMutateRoom(code, mutator) {
   const updated = mutator(raw);
   if (!updated) return null;
   updated.lastActivity = Date.now();
-  if (state.useFirebase) {
-    await set(ref(state.db, `rooms/${code}`), updated);
-  } else {
-    localWriteRoom(code, updated);
-  }
+  if (state.useFirebase) await set(ref(state.db, `rooms/${code}`), updated);
+  else localWriteRoom(code, updated);
   return updated;
 }
 
@@ -357,39 +333,41 @@ function cleanupSubscriptions() {
   clearInterval(state.syncInterval);
 }
 
-async function joinRoom({ code, nickname, hostToken = null }) {
-  const raw = await dbGetRoom(code);
-  if (!raw) {
-    showToast(t('toastRoomNotFound'));
-    return;
+function destroyPlayer() {
+  if (state.ytPlayer) {
+    try { state.ytPlayer.destroy(); } catch (_) {}
+    state.ytPlayer = null;
+    state.ytMountId = null;
+    state.loadedTrackId = null;
   }
+  const c1 = $('yt-player-container'); if (c1) c1.innerHTML = '';
+  const c2 = $('stage-yt-container'); if (c2) c2.innerHTML = '';
+}
 
-  const isHost = Boolean(hostToken && hostToken === raw.hostToken);
-  if (!isHost) {
-    if (raw.kicked && raw.kicked[state.clientId]) {
-      showToast(t('toastKicked'));
-      return;
-    }
-    if (raw.locked && !(raw.participants && raw.participants[state.clientId])) {
-      showToast(t('toastRoomLocked'));
-      return;
-    }
+async function joinRoom({ code, nickname, hostToken = null, mode = 'auto' }) {
+  const raw = await dbGetRoom(code);
+  if (!raw) { showToast(t('toastRoomNotFound')); return; }
+
+  let role = 'guest';
+  if (mode === 'stage') role = 'stage';
+  else if (hostToken && hostToken === raw.hostToken) role = 'host';
+
+  if (role === 'guest') {
+    if (raw.kicked && raw.kicked[state.clientId]) { showToast(t('toastKicked')); return; }
+    if (raw.locked && !(raw.participants && raw.participants[state.clientId])) { showToast(t('toastRoomLocked')); return; }
   }
 
   cleanupSubscriptions();
-  state.role = isHost ? 'host' : 'guest';
+  destroyPlayer();
+
+  state.role = role;
   state.roomCode = code;
-  state.hostToken = isHost ? hostToken : null;
-  state.nickname = nickname;
-  state.isMuted = !isHost;
+  state.hostToken = role === 'host' ? hostToken : null;
+  state.nickname = role === 'stage' ? 'Stage Screen' : (nickname || (role === 'host' ? 'Admin' : 'Guest'));
+  state.isMuted = role === 'guest';
   state.seenEvents.clear();
 
-  const participantObj = {
-    clientId: state.clientId,
-    nickname,
-    role: state.role,
-    joinedAt: Date.now(),
-  };
+  const participantObj = { clientId: state.clientId, nickname: state.nickname, role, joinedAt: Date.now() };
 
   if (state.useFirebase) {
     const pRef = ref(state.db, `rooms/${code}/participants/${state.clientId}`);
@@ -399,14 +377,12 @@ async function joinRoom({ code, nickname, hostToken = null }) {
     const unsubRoom = onValue(ref(state.db, `rooms/${code}`), (snap) => {
       if (!snap.exists()) return;
       const val = snap.val();
-      if (state.role !== 'host' && val.kicked && val.kicked[state.clientId]) {
-        showToast(t('toastKicked'));
-        leaveRoom();
-        return;
+      if (state.role === 'guest' && val.kicked && val.kicked[state.clientId]) {
+        showToast(t('toastKicked')); leaveRoom(); return;
       }
       state.room = normalizeRoom(val);
-      renderRoomUI();
-      if (state.role === 'guest') syncGuestPlayback(state.room.playback);
+      renderActiveView();
+      syncRemotePlayback(state.room.playback);
     });
     state.unsubscribers.push(unsubRoom);
 
@@ -424,18 +400,29 @@ async function joinRoom({ code, nickname, hostToken = null }) {
     state.room = normalizeRoom(raw);
   }
 
-  localStorage.setItem('musick_nickname', nickname);
-  localStorage.setItem('musick_last_room', JSON.stringify({
-    code, hostToken: state.hostToken, nickname, ts: Date.now(),
-  }));
+  if (role !== 'stage') {
+    localStorage.setItem('musick_nickname', state.nickname);
+    localStorage.setItem('musick_last_room', JSON.stringify({
+      code, hostToken: state.hostToken, nickname: state.nickname, ts: Date.now(),
+    }));
+  }
 
-  location.hash = `#/r/${code}`;
-  showView('view-room');
+  if (role === 'stage') {
+    location.hash = `#/stage/${code}`;
+    showView('view-stage');
+  } else {
+    location.hash = `#/r/${code}`;
+    showView('view-room');
+  }
+
   renderQrCode(code);
-  renderRoomUI();
+  renderActiveView();
 
-  if (state.role === 'host') {
-    state.syncInterval = setInterval(() => broadcastHostPlayback(), 3000);
+  if (role === 'host' || role === 'stage') {
+    state.syncInterval = setInterval(() => {
+      // Broadcast playback from whichever active screen is unmuted (or host if stage isn't present)
+      if (!state.isMuted) broadcastPlayback();
+    }, 3000);
   }
 }
 
@@ -446,7 +433,7 @@ function handleLiveEvent(ev) {
     spawnFloatingEmoji(ev.emoji);
   } else if (ev.type === 'party_message' && state.room?.settings?.messagesEnabled !== false) {
     spawnPartyMessage(ev.sender, ev.text);
-  } else if (ev.type === 'toast' && ev.key === 'TRACK_ADDED') {
+  } else if (ev.type === 'toast' && ev.key === 'TRACK_ADDED' && state.role !== 'stage') {
     showToast(`🎵 ${ev.actor} ${t('toastAdded')} ${ev.title}`);
   }
 }
@@ -458,14 +445,12 @@ if (state.bc) {
       if (msg.type === 'room_updated') {
         const raw = localReadRoom(state.roomCode);
         if (raw) {
-          if (state.role !== 'host' && raw.kicked && raw.kicked[state.clientId]) {
-            showToast(t('toastKicked'));
-            leaveRoom();
-            return;
+          if (state.role === 'guest' && raw.kicked && raw.kicked[state.clientId]) {
+            showToast(t('toastKicked')); leaveRoom(); return;
           }
           state.room = normalizeRoom(raw);
-          renderRoomUI();
-          if (state.role === 'guest') syncGuestPlayback(state.room.playback);
+          renderActiveView();
+          syncRemotePlayback(state.room.playback);
         }
       } else if (msg.type === 'room_event') {
         handleLiveEvent(msg.event);
@@ -477,29 +462,20 @@ if (state.bc) {
 async function leaveRoom() {
   const prevCode = state.roomCode;
   cleanupSubscriptions();
+  destroyPlayer();
   if (prevCode) {
     if (state.useFirebase) {
       try { await remove(ref(state.db, `rooms/${prevCode}/participants/${state.clientId}`)); } catch (_) {}
     } else {
       const raw = localReadRoom(prevCode);
-      if (raw && raw.participants) {
-        delete raw.participants[state.clientId];
-        localWriteRoom(prevCode, raw);
-      }
+      if (raw && raw.participants) { delete raw.participants[state.clientId]; localWriteRoom(prevCode, raw); }
     }
   }
   state.roomCode = null;
   state.room = null;
-  state.loadedTrackId = null;
-  if (state.ytPlayer) {
-    try { state.ytPlayer.destroy(); } catch (_) {}
-    state.ytPlayer = null;
-    $('yt-player-container').innerHTML = '';
-  }
-  if (state.wakeLock) {
-    try { state.wakeLock.release(); } catch (_) {}
-    state.wakeLock = null;
-  }
+  state.role = null;
+  if (state.wakeLock) { try { state.wakeLock.release(); } catch (_) {} state.wakeLock = null; }
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   location.hash = '';
   showView('view-landing');
   checkRejoinButton();
@@ -540,9 +516,10 @@ async function addTrackToRoom(track) {
   await dbSendEvent(state.roomCode, { type: 'toast', key: 'TRACK_ADDED', actor: item.addedBy, title: item.title });
 }
 
-async function advanceTrack() {
-  if (state.role !== 'host' || !state.roomCode) return;
+async function advanceTrack(expectedTrackId = null) {
+  if ((state.role !== 'host' && state.role !== 'stage') || !state.roomCode) return;
   await dbMutateRoom(state.roomCode, (raw) => {
+    if (expectedTrackId && raw.currentTrack && raw.currentTrack.id !== expectedTrackId) return null;
     raw.queue = Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {});
     raw.history = Array.isArray(raw.history) ? raw.history : Object.values(raw.history || {});
     raw.stats = raw.stats || { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {} };
@@ -562,20 +539,34 @@ async function advanceTrack() {
   });
 }
 
+async function playQueueItemNow(trackId) {
+  if (state.role !== 'host' || !state.roomCode) return;
+  await dbMutateRoom(state.roomCode, (raw) => {
+    raw.queue = Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {});
+    raw.history = Array.isArray(raw.history) ? raw.history : Object.values(raw.history || {});
+    const idx = raw.queue.findIndex((x) => x.id === trackId);
+    if (idx === -1) return null;
+    const [picked] = raw.queue.splice(idx, 1);
+    if (raw.currentTrack) {
+      raw.history.unshift({ ...raw.currentTrack, playedAt: Date.now() });
+    }
+    raw.currentTrack = picked;
+    raw.playback = { status: 'playing', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: Date.now() };
+    return raw;
+  });
+}
+
 async function updateRoomSettings(patch) {
   if (state.role !== 'host' || !state.roomCode) return;
   await dbMutateRoom(state.roomCode, (raw) => {
     raw.settings = raw.settings || {};
     if (typeof patch.locked === 'boolean') raw.locked = patch.locked;
+    if (typeof patch.announcement === 'string') raw.announcement = patch.announcement;
     for (const [k, v] of Object.entries(patch)) {
-      if (k !== 'locked') raw.settings[k] = v;
+      if (k !== 'locked' && k !== 'announcement') raw.settings[k] = v;
     }
-    if (patch.fairQueue === true && Array.isArray(raw.queue)) {
-      raw.queue = applyFairQueue(raw.queue);
-    }
-    if (patch.playbackSpeed && raw.playback) {
-      raw.playback.speed = patch.playbackSpeed;
-    }
+    if (patch.fairQueue === true && Array.isArray(raw.queue)) raw.queue = applyFairQueue(raw.queue);
+    if (patch.playbackSpeed && raw.playback) raw.playback.speed = patch.playbackSpeed;
     return raw;
   });
 }
@@ -586,7 +577,7 @@ window.onYouTubeIframeAPIReady = () => {
 };
 
 function fadeVolumeTo(targetVol, durationMs = 700) {
-  if (!state.ytPlayer || typeof state.ytPlayer.getVolume !== 'function' || state.isMuted || state.role !== 'host') return;
+  if (!state.ytPlayer || typeof state.ytPlayer.getVolume !== 'function' || state.isMuted) return;
   const startVol = state.ytPlayer.getVolume() || 0;
   const steps = 14;
   let i = 0;
@@ -603,39 +594,44 @@ function applyAudioSettingsToPlayer() {
   const s = state.room.settings || {};
   try {
     if (typeof state.ytPlayer.setPlaybackRate === 'function') state.ytPlayer.setPlaybackRate(s.playbackSpeed || 1);
-    if (state.role === 'host') {
-      if (state.isMuted) state.ytPlayer.mute();
-      else {
-        state.ytPlayer.unMute();
-        state.ytPlayer.setVolume(s.volumeCap || 100);
-      }
-    } else {
+    if (state.isMuted || state.role === 'guest') {
       state.ytPlayer.mute();
+    } else {
+      state.ytPlayer.unMute();
+      state.ytPlayer.setVolume(s.volumeCap || 100);
     }
   } catch (_) {}
 }
 
 function ensurePlayerAndPlay(track) {
   if (!track || !track.videoId) return;
-  $('stage-idle').classList.add('hidden');
+  const isStage = state.role === 'stage';
+  const mountId = isStage ? 'stage-yt-container' : 'yt-player-container';
+  $(isStage ? 'stage-screen-idle' : 'stage-idle').classList.add('hidden');
   if (!window.YT || !window.YT.Player) return;
 
   const targetVol = state.room?.settings?.volumeCap || 100;
   const autoFade = state.room?.settings?.autoFade !== false;
   const speed = state.room?.settings?.playbackSpeed || 1;
 
-  if (!state.ytPlayer) {
+  if (!state.ytPlayer || state.ytMountId !== mountId) {
+    destroyPlayer();
+    state.ytMountId = mountId;
     state.loadedTrackId = track.id;
-    state.ytPlayer = new window.YT.Player('yt-player-container', {
+    state.ytPlayer = new window.YT.Player(mountId, {
       host: 'https://www.youtube-nocookie.com',
       videoId: track.videoId,
-      playerVars: { autoplay: 1, rel: 0, modestbranding: 1, playsinline: 1, controls: state.role === 'host' ? 1 : 0 },
+      playerVars: {
+        autoplay: 1, rel: 0, modestbranding: 1, playsinline: 1,
+        controls: state.role === 'host' ? 1 : 0,
+      },
       events: {
         onReady: (e) => {
           try {
             e.target.setPlaybackRate(speed);
-            if (state.role === 'guest' || state.isMuted) e.target.mute();
-            else {
+            if (state.isMuted || state.role === 'guest') {
+              e.target.mute();
+            } else {
               e.target.unMute();
               if (autoFade) { e.target.setVolume(10); fadeVolumeTo(targetVol, 900); }
               else e.target.setVolume(targetVol);
@@ -644,16 +640,15 @@ function ensurePlayerAndPlay(track) {
           } catch (_) {}
         },
         onStateChange: (e) => {
-          if (state.role === 'host') {
-            if (e.data === window.YT.PlayerState.ENDED) advanceTrack();
-            else if (e.data === window.YT.PlayerState.PLAYING) broadcastHostPlayback('playing');
-            else if (e.data === window.YT.PlayerState.PAUSED) broadcastHostPlayback('paused');
+          if (state.role === 'host' || state.role === 'stage') {
+            if (e.data === window.YT.PlayerState.ENDED) advanceTrack(state.loadedTrackId);
+            else if (state.role === 'host' && e.data === window.YT.PlayerState.PLAYING) broadcastPlayback('playing');
+            else if (state.role === 'host' && e.data === window.YT.PlayerState.PAUSED) broadcastPlayback('paused');
           }
         },
         onError: () => {
-          if (state.role === 'host') {
-            showToast('Video unavailable — skipping');
-            setTimeout(() => advanceTrack(), 1500);
+          if (state.role === 'host' || state.role === 'stage') {
+            setTimeout(() => advanceTrack(state.loadedTrackId), 1500);
           }
         },
       },
@@ -661,17 +656,17 @@ function ensurePlayerAndPlay(track) {
   } else if (state.loadedTrackId !== track.id) {
     state.loadedTrackId = track.id;
     try {
-      if (state.role === 'host' && autoFade && !state.isMuted) state.ytPlayer.setVolume(10);
+      if (!state.isMuted && autoFade && state.role !== 'guest') state.ytPlayer.setVolume(10);
       state.ytPlayer.loadVideoById(track.videoId);
       state.ytPlayer.setPlaybackRate(speed);
-      if (state.role === 'host' && autoFade && !state.isMuted) fadeVolumeTo(targetVol, 900);
+      if (!state.isMuted && autoFade && state.role !== 'guest') fadeVolumeTo(targetVol, 900);
       else applyAudioSettingsToPlayer();
     } catch (_) {}
   }
 }
 
-async function broadcastHostPlayback(forceStatus) {
-  if (state.role !== 'host' || !state.ytPlayer || !state.room?.currentTrack || !state.roomCode) return;
+async function broadcastPlayback(forceStatus) {
+  if (!state.ytPlayer || !state.room?.currentTrack || !state.roomCode) return;
   try {
     const ytState = state.ytPlayer.getPlayerState ? state.ytPlayer.getPlayerState() : -1;
     const status = forceStatus || (ytState === 1 ? 'playing' : ytState === 2 ? 'paused' : 'idle');
@@ -686,16 +681,16 @@ async function broadcastHostPlayback(forceStatus) {
   } catch (_) {}
 }
 
-function syncGuestPlayback(playback) {
-  if (state.role !== 'guest' || !state.ytPlayer || !playback) return;
+function syncRemotePlayback(playback) {
+  if (!state.ytPlayer || !playback) return;
+  if (state.role === 'host' && !state.isMuted) return; // Admin is local master when unmuted
   try {
-    state.ytPlayer.mute();
     if (typeof state.ytPlayer.setPlaybackRate === 'function') state.ytPlayer.setPlaybackRate(playback.speed || 1);
     if (playback.status === 'playing') {
       const current = state.ytPlayer.getCurrentTime ? state.ytPlayer.getCurrentTime() : 0;
       const elapsed = (Date.now() - (playback.updatedAt || Date.now())) / 1000;
       const target = (playback.position || 0) + Math.max(0, elapsed * (playback.speed || 1));
-      if (Math.abs(current - target) > 1.8) state.ytPlayer.seekTo(target, true);
+      if (Math.abs(current - target) > 2.0) state.ytPlayer.seekTo(target, true);
       if (state.ytPlayer.getPlayerState && state.ytPlayer.getPlayerState() !== 1) state.ytPlayer.playVideo();
     } else if (playback.status === 'paused') {
       if (state.ytPlayer.getPlayerState && state.ytPlayer.getPlayerState() === 1) state.ytPlayer.pauseVideo();
@@ -703,32 +698,137 @@ function syncGuestPlayback(playback) {
   } catch (_) {}
 }
 
-// ==================== UI RENDERING ====================
+// ==================== QR CODE ====================
+function generateQrDataUrl(text, size = 420) {
+  if (typeof window.qrcode === 'function') {
+    const qr = window.qrcode(0, 'M');
+    qr.addData(text);
+    qr.make();
+    const count = qr.getModuleCount();
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const margin = Math.round(size * 0.06);
+    const cell = (size - margin * 2) / count;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#06070d';
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < count; c++) {
+        if (qr.isDark(r, c)) {
+          ctx.fillRect(
+            Math.floor(margin + c * cell),
+            Math.floor(margin + r * cell),
+            Math.ceil(cell),
+            Math.ceil(cell)
+          );
+        }
+      }
+    }
+    return canvas.toDataURL('image/png');
+  }
+  return `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=10&data=${encodeURIComponent(text)}`;
+}
+
 async function renderQrCode(code) {
   const joinUrl = getRoomJoinUrl(code);
   $('display-join-url').textContent = joinUrl;
   $('qr-zoom-url').textContent = joinUrl;
   $('display-room-code').textContent = code;
   $('qr-zoom-code').textContent = code;
-  if (window.QRCode && window.QRCode.toDataURL) {
-    try {
-      const dataUrl = await window.QRCode.toDataURL(joinUrl, {
-        width: 420, margin: 2, color: { dark: '#0d0f17', light: '#ffffff' },
-      });
-      state.qrDataUrl = dataUrl;
-      $('qr-preview-img').src = dataUrl;
-      $('qr-zoom-img').src = dataUrl;
-    } catch (_) {}
+  $('stage-room-code').textContent = code;
+  try {
+    const dataUrl = generateQrDataUrl(joinUrl, 420);
+    state.qrDataUrl = dataUrl;
+    $('qr-preview-img').src = dataUrl;
+    $('qr-zoom-img').src = dataUrl;
+    $('stage-qr-img').src = dataUrl;
+  } catch (_) {}
+}
+
+// ==================== RENDER VIEWS ====================
+function renderActiveView() {
+  if (!state.room) return;
+  if (state.role === 'stage') renderStageScreenUI();
+  else renderRoomUI();
+}
+
+function renderStageScreenUI() {
+  const room = state.room;
+  $('stage-room-name').textContent = room.name;
+  $('stage-online-count').textContent = room.participantCount || 1;
+  $('stage-room-code').textContent = room.code;
+
+  // Announcement bar
+  const annBar = $('stage-announcement-bar');
+  if (room.announcement) {
+    annBar.textContent = `📢 ${room.announcement}`;
+    annBar.classList.remove('hidden');
+  } else {
+    annBar.classList.add('hidden');
+  }
+
+  // Rhythm lights
+  const frame = $('stage-video-frame');
+  frame.classList.remove('rhythm-off', 'rhythm-slow', 'rhythm-medium', 'rhythm-fast');
+  frame.classList.add(`rhythm-${room.settings.rhythmLights || 'medium'}`);
+
+  // Message overlay position
+  const msgOv = $('stage-message-overlay');
+  msgOv.classList.toggle('pos-top', room.settings.messagePosition === 'top');
+  msgOv.classList.toggle('pos-bottom', room.settings.messagePosition !== 'top');
+
+  // Audio button state
+  $('btn-stage-audio').classList.toggle('active', !state.isMuted);
+  $('stage-audio-label').textContent = state.isMuted ? t('stageAudioMuted') : t('stageAudioOn');
+
+  // Now Playing
+  if (room.currentTrack) {
+    $('stage-now-title').textContent = room.currentTrack.title;
+    $('stage-now-singer').textContent = `🎤 ${t('requestedBy')} ${room.currentTrack.addedBy}`;
+    $('stage-eq-bars').classList.remove('hidden');
+    ensurePlayerAndPlay(room.currentTrack);
+    applyAudioSettingsToPlayer();
+  } else {
+    $('stage-now-title').textContent = '—';
+    $('stage-now-singer').textContent = '🎤 —';
+    $('stage-eq-bars').classList.add('hidden');
+    $('stage-screen-idle').classList.remove('hidden');
+    if (state.ytPlayer && state.loadedTrackId) {
+      try { state.ytPlayer.stopVideo(); } catch (_) {}
+      state.loadedTrackId = null;
+    }
+  }
+
+  // Up Next 3 Singers Ticker
+  const nextList = $('stage-upnext-list');
+  nextList.innerHTML = '';
+  const upcoming = (room.queue || []).slice(0, 3);
+  if (upcoming.length === 0) {
+    nextList.innerHTML = `<div style="color:var(--muted); font-size:0.84rem;">${t('stageNoNext')}</div>`;
+  } else {
+    upcoming.forEach((item, idx) => {
+      const chip = document.createElement('div');
+      chip.className = 'stage-next-chip';
+      chip.innerHTML = `
+        <div class="sn-title">#${idx + 1} ${escapeHtml(item.title)}</div>
+        <div class="sn-singer">🎤 ${escapeHtml(item.addedBy)}</div>
+      `;
+      nextList.appendChild(chip);
+    });
   }
 }
 
 function renderRoomUI() {
   const room = state.room;
-  if (!room) return;
   const isHost = state.role === 'host';
 
   document.querySelectorAll('.host-only').forEach((el) => el.classList.toggle('hidden', !isHost));
-  $('room-role-badge').textContent = isHost ? 'Host' : 'Guest';
+  const badge = $('room-role-badge');
+  badge.textContent = isHost ? 'Admin' : 'Guest';
+  badge.className = `brand-pill ${isHost ? 'admin-pill' : 'guest-pill'}`;
+
   $('topbar-room-name').textContent = room.name;
   $('topbar-online-count').textContent = room.participantCount || 1;
   $('participant-count-label').textContent = room.participantCount || 1;
@@ -767,11 +867,13 @@ function renderRoomUI() {
   if (room.currentTrack) {
     $('now-playing-title').textContent = room.currentTrack.title;
     $('now-playing-sub').textContent = `${room.currentTrack.author} • ${t('requestedBy')} ${room.currentTrack.addedBy}`;
+    $('room-eq-bars').classList.remove('hidden');
     ensurePlayerAndPlay(room.currentTrack);
     applyAudioSettingsToPlayer();
   } else {
     $('now-playing-title').textContent = '—';
     $('now-playing-sub').textContent = '';
+    $('room-eq-bars').classList.add('hidden');
     $('stage-idle').classList.remove('hidden');
     if (state.ytPlayer && state.loadedTrackId) {
       try { state.ytPlayer.stopVideo(); } catch (_) {}
@@ -785,9 +887,11 @@ function renderRoomUI() {
   pList.innerHTML = '';
   for (const p of room.participants) {
     const chip = document.createElement('span');
-    chip.className = `participant-chip ${p.role === 'host' ? 'is-host' : ''}`;
-    chip.innerHTML = `${p.role === 'host' ? '👑' : '🎧'} ${escapeHtml(p.nickname)}`;
-    if (isHost && p.clientId !== state.clientId) {
+    const cls = p.role === 'host' ? 'is-host' : p.role === 'stage' ? 'is-stage' : '';
+    const icon = p.role === 'host' ? '👑' : p.role === 'stage' ? '🎤' : '🎧';
+    chip.className = `participant-chip ${cls}`;
+    chip.innerHTML = `${icon} ${escapeHtml(p.nickname)}`;
+    if (isHost && p.clientId !== state.clientId && p.role !== 'stage') {
       const kick = document.createElement('button');
       kick.className = 'kick-x';
       kick.textContent = '✕';
@@ -819,8 +923,9 @@ function renderQueueList() {
   }
   queue.forEach((item, idx) => {
     const row = document.createElement('div');
-    row.className = 'queue-item';
-    const canDelete = isHost || item.addedByClientId === state.clientId;
+    const isMine = item.addedByClientId === state.clientId;
+    row.className = `queue-item ${isMine ? 'is-mine' : ''}`;
+    const canDelete = isHost || isMine;
     row.innerHTML = `
       <div class="queue-idx">${idx + 1}</div>
       <img class="queue-thumb" src="${escapeHtml(item.thumbnail)}" alt="" />
@@ -829,6 +934,7 @@ function renderQueueList() {
         <div class="queue-sub">${escapeHtml(item.author)} • ${t('requestedBy')} ${escapeHtml(item.addedBy)}</div>
       </div>
       <div class="queue-actions">
+        ${isHost ? `<button class="icon-sm-btn" data-now="${item.id}" title="${t('playNowBtn')}">▶</button>` : ''}
         ${isHost && idx > 0 ? `<button class="icon-sm-btn" data-up="${item.id}" title="${t('playNextBtn')}">⬆</button>` : ''}
         ${canDelete ? `<button class="icon-sm-btn del" data-del="${item.id}" title="${t('removeBtn')}">✕</button>` : ''}
       </div>
@@ -836,14 +942,14 @@ function renderQueueList() {
     list.appendChild(row);
   });
 
+  list.querySelectorAll('[data-now]').forEach((b) => {
+    b.onclick = () => playQueueItemNow(b.dataset.now);
+  });
   list.querySelectorAll('[data-up]').forEach((b) => {
     b.onclick = () => dbMutateRoom(state.roomCode, (raw) => {
       raw.queue = Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {});
       const idx = raw.queue.findIndex((x) => x.id === b.dataset.up);
-      if (idx > 0) {
-        const [moved] = raw.queue.splice(idx, 1);
-        raw.queue.unshift(moved);
-      }
+      if (idx > 0) { const [moved] = raw.queue.splice(idx, 1); raw.queue.unshift(moved); }
       return raw;
     });
   });
@@ -880,40 +986,41 @@ function renderHistoryList() {
     list.appendChild(row);
   });
   list.querySelectorAll('[data-readd]').forEach((b) => {
-    b.onclick = () => {
-      const track = history[Number(b.dataset.readd)];
-      if (track) addTrackToRoom(track);
-    };
+    b.onclick = () => { const track = history[Number(b.dataset.readd)]; if (track) addTrackToRoom(track); };
   });
 }
 
 // ==================== EMOJIS & MESSAGES ====================
 function spawnFloatingEmoji(emoji) {
+  const target = state.role === 'stage' ? $('stage-emoji-overlay') : $('emoji-overlay');
+  if (!target) return;
   const el = document.createElement('div');
   el.className = 'floating-emoji';
   el.textContent = emoji;
-  el.style.left = `${10 + Math.random() * 80}%`;
-  $('emoji-overlay').appendChild(el);
-  setTimeout(() => el.remove(), 2700);
+  el.style.left = `${8 + Math.random() * 84}%`;
+  target.appendChild(el);
+  setTimeout(() => el.remove(), 2900);
 }
 
 function spawnPartyMessage(sender, text) {
+  const target = state.role === 'stage' ? $('stage-message-overlay') : $('message-overlay');
+  if (!target) return;
   const style = state.room?.settings?.messageStyle || 'popup';
   const el = document.createElement('div');
   if (style === 'scroll') {
     el.className = 'party-msg-marquee';
     el.innerHTML = `<strong style="color:var(--cyan);">${escapeHtml(sender)}:</strong> ${escapeHtml(text)}`;
-    $('message-overlay').appendChild(el);
-    setTimeout(() => el.remove(), 8200);
+    target.appendChild(el);
+    setTimeout(() => el.remove(), 8600);
   } else {
     el.className = 'party-msg-pill';
     el.innerHTML = `<strong>${escapeHtml(sender)}</strong> ${escapeHtml(text)}`;
-    $('message-overlay').appendChild(el);
+    target.appendChild(el);
     setTimeout(() => {
       el.style.opacity = '0';
       el.style.transition = 'opacity 0.35s';
       setTimeout(() => el.remove(), 360);
-    }, 5000);
+    }, 5500);
   }
 }
 
@@ -932,7 +1039,6 @@ async function handleSearchSubmit(e) {
     return;
   }
 
-  // Open YouTube search + Paste Link helper
   const dd = $('search-dropdown');
   const ytSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
   dd.classList.remove('hidden');
@@ -953,13 +1059,8 @@ async function handleSearchSubmit(e) {
   $('btn-paste-clipboard').onclick = async () => {
     try {
       const clip = await navigator.clipboard.readText();
-      if (clip) {
-        $('input-search').value = clip;
-        handleSearchSubmit(new Event('submit'));
-      }
-    } catch (_) {
-      showToast(t('toastInvalidUrl'));
-    }
+      if (clip) { $('input-search').value = clip; handleSearchSubmit(new Event('submit')); }
+    } catch (_) { showToast(t('toastInvalidUrl')); }
   };
   $('btn-close-search').onclick = () => dd.classList.add('hidden');
 }
@@ -983,8 +1084,7 @@ function startVisualizer() {
     const spd = state.room?.settings?.playbackSpeed || 1;
     bars.forEach((bar, i) => {
       const wave = Math.sin(Date.now() * 0.008 * spd + i * 0.45) * 0.5 + 0.5;
-      const h = Math.max(10, Math.min(98, (wave * 0.65 + Math.random() * 0.45) * vol * 100));
-      bar.style.height = `${h}%`;
+      bar.style.height = `${Math.max(10, Math.min(98, (wave * 0.65 + Math.random() * 0.45) * vol * 100))}%`;
     });
   }, 120);
 }
@@ -999,7 +1099,7 @@ function checkRejoinButton() {
     if (last.code && Date.now() - last.ts < 3 * 60 * 60 * 1000) {
       btn.classList.remove('hidden');
       btn.textContent = `${t('rejoinBtn')} (#${last.code})`;
-      btn.onclick = () => joinRoom({ code: last.code, nickname: last.nickname || 'Host', hostToken: last.hostToken || null });
+      btn.onclick = () => joinRoom({ code: last.code, nickname: last.nickname || 'Admin', hostToken: last.hostToken || null });
     } else btn.classList.add('hidden');
   } catch (_) { btn.classList.add('hidden'); }
 }
@@ -1018,8 +1118,7 @@ async function initDirectJoinPage(code) {
   }
   $('form-direct-join').onsubmit = (e) => {
     e.preventDefault();
-    const nick = $('input-direct-nickname').value.trim() || 'Guest';
-    joinRoom({ code, nickname: nick });
+    joinRoom({ code, nickname: $('input-direct-nickname').value.trim() || 'Guest' });
   };
 }
 
@@ -1048,14 +1147,24 @@ function bindEvents() {
     });
   });
 
+  // Card 1: Create Room (Admin Deck)
   $('form-create-room').onsubmit = async (e) => {
     e.preventDefault();
     const name = $('input-host-room-name').value.trim() || 'MusicK Party';
-    const nickname = $('input-host-nickname').value.trim() || 'DJ Host';
-    const { code, hostToken } = await dbCreateRoom(name, nickname);
+    const nickname = $('input-host-nickname').value.trim() || 'Admin DJ';
+    const { code, hostToken } = await dbCreateRoom(name);
     await joinRoom({ code, nickname, hostToken });
   };
 
+  // Card 2: Open Dedicated Stage Screen
+  $('form-open-stage').onsubmit = async (e) => {
+    e.preventDefault();
+    const code = $('input-stage-code').value.trim().toUpperCase();
+    if (code.length < 4) return;
+    await joinRoom({ code, nickname: 'Stage Screen', mode: 'stage' });
+  };
+
+  // Card 3: Join as Party Guest
   $('form-join-room').onsubmit = async (e) => {
     e.preventDefault();
     const code = $('input-guest-code').value.trim().toUpperCase();
@@ -1064,16 +1173,67 @@ function bindEvents() {
     await joinRoom({ code, nickname });
   };
 
+  // Launch Stage Screen from Admin Topbar
+  $('btn-launch-stage').onclick = () => {
+    if (!state.roomCode) return;
+    window.open(getStageUrl(state.roomCode), '_blank');
+    // Auto-mute Admin monitor so audio plays cleanly on Stage Screen without echo
+    state.isMuted = true;
+    applyAudioSettingsToPlayer();
+    $('btn-mute-toggle').textContent = '🔇';
+    showToast(state.lang === 'th' ? 'เปิดจอเวทีแล้ว! (ปิดเสียงมอนิเตอร์แอดมินให้เพื่อไม่ให้เสียงซ้อน)' : 'Stage Screen opened! (Admin monitor muted to avoid echo)');
+  };
+
+  $('btn-copy-stage-link').onclick = async () => {
+    await navigator.clipboard.writeText(getStageUrl(state.roomCode));
+    showToast(t('toastCopied'));
+  };
+
+  // Admin Broadcast Announcement
+  $('form-admin-announce').onsubmit = async (e) => {
+    e.preventDefault();
+    const text = $('input-admin-announce').value.trim();
+    if (!text) return;
+    await updateRoomSettings({ announcement: text });
+    showToast(t('toastAnnounced'));
+  };
+  $('btn-clear-announce').onclick = async () => {
+    $('input-admin-announce').value = '';
+    await updateRoomSettings({ announcement: '' });
+  };
+
+  // Stage Screen HUD buttons
+  $('btn-stage-audio').onclick = () => {
+    state.isMuted = !state.isMuted;
+    applyAudioSettingsToPlayer();
+    if (!state.isMuted && state.ytPlayer && state.ytPlayer.playVideo) {
+      try { state.ytPlayer.playVideo(); } catch (_) {}
+    }
+    renderStageScreenUI();
+  };
+  $('btn-stage-fullscreen').onclick = () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+    else document.exitFullscreen?.().catch(() => {});
+  };
+  $('btn-stage-exit').onclick = leaveRoom;
+
+  // Search & Add
   $('form-search').onsubmit = handleSearchSubmit;
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.search-bar-wrap')) $('search-dropdown').classList.add('hidden');
   });
 
+  // Playback Controls
   $('btn-play-pause').onclick = () => {
     if (!state.ytPlayer || !state.room?.currentTrack) return;
     try {
-      if (state.ytPlayer.getPlayerState() === 1) state.ytPlayer.pauseVideo();
-      else state.ytPlayer.playVideo();
+      if (state.ytPlayer.getPlayerState() === 1) {
+        state.ytPlayer.pauseVideo();
+        broadcastPlayback('paused');
+      } else {
+        state.ytPlayer.playVideo();
+        broadcastPlayback('playing');
+      }
     } catch (_) {}
   };
   $('btn-skip-track').onclick = () => advanceTrack();
@@ -1083,6 +1243,7 @@ function bindEvents() {
     $('btn-mute-toggle').textContent = state.isMuted ? '🔇' : '🔊';
   };
 
+  // Reactions & Shoutouts
   document.querySelectorAll('#emoji-bar .emoji-btn').forEach((btn) => {
     btn.onclick = async () => {
       if (!state.roomCode || state.room?.settings?.emojisEnabled === false) return;
@@ -1171,12 +1332,6 @@ function bindEvents() {
     }
   };
   $('btn-toggle-lock').onclick = () => { if (state.room) updateRoomSettings({ locked: !state.room.locked }); };
-  $('btn-tv-mode').onclick = () => {
-    const active = document.body.classList.toggle('tv-mode');
-    $('btn-tv-mode').classList.toggle('active', active);
-    if (active && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
-    else if (!active && document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  };
 
   $('btn-open-tuner').onclick = () => { openModal('modal-tuner'); startVisualizer(); };
   $('tuner-tab-audio').onclick = () => {
@@ -1226,10 +1381,20 @@ function bindEvents() {
 }
 
 function handleHashRoute() {
-  const match = location.hash.match(/^#\/r\/([A-Za-z0-9]{4,8})$/i);
-  if (match && !state.roomCode) {
-    initDirectJoinPage(match[1].toUpperCase());
-  } else if (!match && !state.roomCode) {
+  const stageMatch = location.hash.match(/^#\/stage\/([A-Za-z0-9]{4,8})$/i);
+  if (stageMatch) {
+    const code = stageMatch[1].toUpperCase();
+    if (state.roomCode !== code || state.role !== 'stage') {
+      joinRoom({ code, nickname: 'Stage Screen', mode: 'stage' });
+    }
+    return;
+  }
+  const guestMatch = location.hash.match(/^#\/r\/([A-Za-z0-9]{4,8})$/i);
+  if (guestMatch && !state.roomCode) {
+    initDirectJoinPage(guestMatch[1].toUpperCase());
+    return;
+  }
+  if (!guestMatch && !stageMatch && !state.roomCode) {
     showView('view-landing');
   }
 }

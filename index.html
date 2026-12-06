@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0d0f17" />
-  <title>MusicK Party — สแกน QR ขอเพลง YouTube ร่วมกัน</title>
+  <meta name="theme-color" content="#06070d" />
+  <title>MusicK Party — Admin Deck, Stage Screen & Guest Queue</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -13,9 +13,9 @@
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <!-- Firebase Setup Notice (shown only when firebase-config.js is empty) -->
-  <div id="demo-mode-banner" class="hidden" style="position:relative; z-index:40; background:linear-gradient(90deg, rgba(255,138,0,0.22), rgba(255,42,133,0.22)); border-bottom:1px solid rgba(255,138,0,0.45); padding:8px 16px; text-align:center; font-size:0.82rem; color:#fde68a;">
-    ⚡ <strong>Local Demo Mode</strong>: ยังไม่ได้ใส่ค่า Firebase ใน <code>firebase-config.js</code> — ตอนนี้ทดสอบได้บนเบราว์เซอร์เดียวกัน (ใส่ค่า Firebase เพื่อซิงก์ข้ามมือถือทั่วโลกแบบเรียลไทม์)
+  <!-- Demo Notice -->
+  <div id="demo-mode-banner" class="hidden" style="position:relative; z-index:40; background:linear-gradient(90deg, rgba(255,122,24,0.22), rgba(255,42,133,0.22)); border-bottom:1px solid rgba(255,122,24,0.45); padding:8px 16px; text-align:center; font-size:0.82rem; color:#fde68a;">
+    ⚡ <strong>Local Demo Mode</strong>: ใส่ค่า Firebase ใน <code>firebase-config.js</code> เพื่อซิงก์ข้ามอุปกรณ์แบบเรียลไทม์
   </div>
 
   <!-- ==================== VIEW 1: LANDING PAGE ==================== -->
@@ -34,32 +34,46 @@
     </header>
 
     <section class="hero-header">
-      <h1 class="hero-tagline" data-i18n="tagline">สแกน QR ขอเพลงเองได้เลย — ไม่ต้องเดินมาบอก</h1>
-      <p class="hero-sub" data-i18n="subtitle">เปิดลำโพงหรือทีวีที่เครื่องหลัก แล้วให้เพื่อนสแกน QR จากมือถือมาต่อคิวเพลง YouTube ร่วมกัน ไม่ต้องสมัครสมาชิก</p>
+      <div class="hero-eyebrow" data-i18n="heroEyebrow">✨ ระบบขอเพลงและจอเวทีคาราโอเกะเรียลไทม์</div>
+      <h1 class="hero-tagline" data-i18n="tagline">สแกน QR ขอเพลงเองได้เลย — พร้อมจอแอดมิน & จอเวทีคนร้องแยกอิสระ</h1>
+      <p class="hero-sub" data-i18n="subtitle">แยกหน้าจอควบคุมสำหรับแอดมิน จอใหญ่สำหรับเวทีคนร้องเพลง และมือถือสำหรับแขกขอเพลง ซิงก์ทุกจอแบบเรียลไทม์ ไม่ต้องสมัครสมาชิก</p>
     </section>
 
-    <section class="hero-grid">
-      <!-- Speaker Host Card -->
+    <section class="hero-grid-3">
+      <!-- Card 1: Admin Control Deck -->
       <div class="neon-border neon-border-host">
         <div class="neon-inner role-card">
-          <span class="role-badge badge-host">🔊 <span data-i18n="hostBadge">เครื่องเปิดลำโพง / ทีวี</span></span>
-          <h2 class="role-title" data-i18n="hostTitle">Speaker Host</h2>
-          <p class="role-desc" data-i18n="hostDesc">สร้างห้องใหม่ เชื่อมต่อลำโพงหรือ Smart TV แล้วโชว์ QR Code ให้เพื่อนสแกนขอเพลงได้สูงสุด 200 คน คิวเพลง 300 เพลง</p>
+          <span class="role-badge badge-host">🎛️ <span data-i18n="hostBadge">จอควบคุมแอดมิน / DJ</span></span>
+          <h2 class="role-title" data-i18n="hostTitle">Admin Control Deck</h2>
+          <p class="role-desc" data-i18n="hostDesc">สร้างห้องใหม่ จัดการคิวเพลง ดันคิว/ข้ามเพลง ประกาศข้อความขึ้นจอเวที ปรับ Audio Tuner และคุมความเรียบร้อยทั้งหมด</p>
           <form id="form-create-room" class="form-stack">
-            <input type="text" id="input-host-room-name" class="input" maxlength="40" data-i18n-placeholder="hostRoomNamePlaceholder" placeholder="ชื่อห้องปาร์ตี้ (เช่น ปาร์ตี้บ้านก้อง)" />
-            <input type="text" id="input-host-nickname" class="input" maxlength="24" data-i18n-placeholder="hostNicknamePlaceholder" placeholder="ชื่อ Host (เช่น DJ Host)" />
-            <button type="submit" class="btn-primary-host" data-i18n="hostBtn">สร้างห้องเปิดเพลงเลย</button>
+            <input type="text" id="input-host-room-name" class="input" maxlength="40" data-i18n-placeholder="hostRoomNamePlaceholder" placeholder="ชื่อห้อง / ชื่อร้าน (เช่น MusicK Live Bar)" />
+            <input type="text" id="input-host-nickname" class="input" maxlength="24" data-i18n-placeholder="hostNicknamePlaceholder" placeholder="ชื่อแอดมิน (เช่น Admin DJ)" />
+            <button type="submit" class="btn-primary-host" data-i18n="hostBtn">สร้างห้อง & เปิดจอแอดมิน</button>
             <button type="button" id="btn-rejoin-last" class="btn-secondary hidden" data-i18n="rejoinBtn">กลับเข้าห้องล่าสุด</button>
           </form>
         </div>
       </div>
 
-      <!-- Party Guest Card -->
+      <!-- Card 2: Stage / Singer Display -->
+      <div class="neon-border neon-border-stage">
+        <div class="neon-inner role-card">
+          <span class="role-badge badge-stage">🎤 <span data-i18n="stageBadge">จอทีวี / โปรเจกเตอร์ / เวทีร้องเพลง</span></span>
+          <h2 class="role-title" data-i18n="stageTitle">Stage / Singer Screen</h2>
+          <p class="role-desc" data-i18n="stageDesc">เปิดหน้าจอใหญ่สำหรับนักร้องและคนในร้าน แสดง MV เต็มตา คิวร้องถัดไป อีโมจิลอย ประกาศจากแอดมิน และ QR สแกนขอเพลง</p>
+          <form id="form-open-stage" class="form-stack">
+            <input type="text" id="input-stage-code" class="input input-code" maxlength="5" data-i18n-placeholder="stageCodePlaceholder" placeholder="รหัสห้อง 5 หลัก (เช่น AB12C)" required />
+            <button type="submit" class="btn-primary-stage" data-i18n="stageBtn">เปิดหน้าจอเวทีเลย</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- Card 3: Party Guest -->
       <div class="neon-border neon-border-guest">
         <div class="neon-inner role-card">
-          <span class="role-badge badge-guest">📱 <span data-i18n="guestBadge">มือถือคนขอเพลง</span></span>
+          <span class="role-badge badge-guest">📱 <span data-i18n="guestBadge">มือถือแขกคนขอเพลง</span></span>
           <h2 class="role-title" data-i18n="guestTitle">Party Guest</h2>
-          <p class="role-desc" data-i18n="guestDesc">มีรหัสห้อง 5 หลักอยู่แล้ว? กรอกรหัสแล้วเข้าไปค้นหาเพลง วางลิงก์ YouTube ส่งอีโมจิ และข้อความขึ้นจอได้เลย</p>
+          <p class="role-desc" data-i18n="guestDesc">สแกน QR หรือกรอกรหัสห้อง 5 หลัก เพื่อวางลิงก์ YouTube ต่อคิวเพลง ส่งอีโมจิ และส่งข้อความขึ้นจอเวทีได้ทันที</p>
           <form id="form-join-room" class="form-stack">
             <input type="text" id="input-guest-code" class="input input-code" maxlength="5" data-i18n-placeholder="guestCodePlaceholder" placeholder="รหัสห้อง 5 หลัก (เช่น AB12C)" required />
             <input type="text" id="input-guest-nickname" class="input" maxlength="24" data-i18n-placeholder="guestNicknamePlaceholder" placeholder="ชื่อเล่นของคุณ (เช่น มินนี่)" />
@@ -80,22 +94,22 @@
     </div>
 
     <section>
-      <h2 class="section-title" data-i18n="howTitle">ใช้งานง่ายใน 3 ขั้นตอน</h2>
+      <h2 class="section-title" data-i18n="howTitle">ระบบ 3 จอ ใช้งานง่ายใน 3 ขั้นตอน</h2>
       <div class="steps-grid">
         <div class="step-card">
-          <div class="step-icon">🔊</div>
-          <h3 data-i18n="step1Title">1. สร้างห้องที่เครื่องหลัก</h3>
-          <p data-i18n="step1Desc">เปิด MusicK บนคอม แท็บเล็ต หรือ Smart TV ที่ต่อลำโพงไว้ แล้วกดสร้างห้องเพื่อรับ QR Code และรหัส 5 หลัก</p>
+          <div class="step-icon">🎛️</div>
+          <h3 data-i18n="step1Title">1. แอดมินสร้างห้อง & คุมคิว</h3>
+          <p data-i18n="step1Desc">สร้างห้องจากโน้ตบุ๊กหรือ iPad ของแอดมิน จัดคิวเพลง สลับคิวแฟร์ ๆ และส่งประกาศขึ้นจอเวทีได้ทันที</p>
         </div>
         <div class="step-card">
-          <div class="step-icon">📲</div>
-          <h3 data-i18n="step2Title">2. เพื่อนสแกน QR เข้าห้อง</h3>
-          <p data-i18n="step2Desc">เพื่อนในงานสแกน QR จากกล้องมือถือได้เลย ไม่ต้องโหลดแอป ไม่ต้องล็อกอิน ใส่แค่ชื่อเล่นแล้วขอเพลงทันที</p>
+          <div class="step-icon">🎤</div>
+          <h3 data-i18n="step2Title">2. เปิดจอเวทีบนทีวี / โปรเจกเตอร์</h3>
+          <p data-i18n="step2Desc">กดปุ่ม "เปิดจอเวที" หรือนำรหัส 5 หลักไปเปิดบน Smart TV / จอที่ 2 เพื่อโชว์ MV คิวคนร้องถัดไป และ QR Code มุมจอ</p>
         </div>
         <div class="step-card">
-          <div class="step-icon">🎉</div>
-          <h3 data-i18n="step3Title">3. ต่อคิว & สนุกไปด้วยกัน</h3>
-          <p data-i18n="step3Desc">วางลิงก์หรือค้นหา YouTube, สลับคิวแฟร์ ๆ (Fair Queue), ส่งอีโมจิ/ข้อความลอยขึ้นจอ และเซฟการ์ดสรุปปาร์ตี้!</p>
+          <div class="step-icon">📱</div>
+          <h3 data-i18n="step3Title">3. แขกสแกน QR ขอเพลง & ส่งกำลังใจ</h3>
+          <p data-i18n="step3Desc">เพื่อนหรือลูกค้าสแกน QR จากมือถือ ขอเพลง YouTube ส่งอีโมจิและข้อความขึ้นจอเวที พร้อมเซฟ Party Recap Card!</p>
         </div>
       </div>
     </section>
@@ -104,22 +118,22 @@
       <h2 class="section-title" data-i18n="faqTitle">คำถามที่พบบ่อย (FAQ)</h2>
       <div class="faq-list">
         <details class="faq-item" open>
-          <summary data-i18n="faq1Q">ต้องสมัครสมาชิกหรือดาวน์โหลดแอปไหม?</summary>
-          <p data-i18n="faq1A">ไม่ต้องเลยครับ! ทั้งเครื่อง Host และเพื่อนที่ขอเพลงใช้งานผ่านเบราว์เซอร์ได้ทันที</p>
+          <summary data-i18n="faq1Q">จอแอดมินกับจอเวทีแยกคนละเครื่องได้ไหม?</summary>
+          <p data-i18n="faq1A"></p>
         </details>
         <details class="faq-item">
           <summary data-i18n="faq2Q">เข้าห้องพร้อมกันได้กี่คน และต่อคิวได้กี่เพลง?</summary>
-          <p data-i18n="faq2A">รองรับผู้เข้าร่วมสูงสุด 200 คนต่อห้อง และต่อคิวเพลงได้สูงสุด 300 เพลง พร้อมระบบ Fair Queue</p>
+          <p data-i18n="faq2A"></p>
         </details>
         <details class="faq-item">
-          <summary data-i18n="faq3Q">ถ้าค้นหาเพลงด้วยคำค้นไม่ได้ ต้องทำอย่างไร?</summary>
-          <p data-i18n="faq3A">คุณสามารถกดปุ่มค้นหาใน YouTube แล้วคัดลอกลิงก์มาวางในช่องค้นหาเพื่อเพิ่มเพลงได้ไม่จำกัดครับ</p>
+          <summary data-i18n="faq3Q">เสียงเพลงควรเปิดที่จอไหน?</summary>
+          <p data-i18n="faq3A"></p>
         </details>
       </div>
     </section>
 
     <footer class="landing-footer">
-      <span data-i18n="footerCopy">MusicK Party — เว็บขอเพลงปาร์ตี้แบบเรียลไทม์</span>
+      <span data-i18n="footerCopy">MusicK Party — ระบบขอเพลง & จอเวทีเรียลไทม์</span>
       <div class="footer-links">
         <button id="btn-footer-guide" data-i18n="footerGuide">คู่มือจัดปาร์ตี้</button>
         <button id="btn-footer-privacy" data-i18n="footerPrivacy">ข้อตกลง & ความเป็นส่วนตัว</button>
@@ -133,7 +147,7 @@
       <div class="neon-inner guest-join-card">
         <div class="brand" style="justify-content:center; margin-bottom:10px;">
           <span class="brand-word">MusicK</span>
-          <span class="brand-pill">Party</span>
+          <span class="brand-pill guest-pill">Guest</span>
         </div>
         <h2 data-i18n="guestJoinHeading">เข้าร่วมห้องปาร์ตี้</h2>
         <div class="guest-join-code-pill" id="direct-join-code">-----</div>
@@ -147,13 +161,13 @@
     </div>
   </div>
 
-  <!-- ==================== VIEW 3: LIVE PARTY ROOM ==================== -->
+  <!-- ==================== VIEW 3: ADMIN DECK & GUEST ROOM ==================== -->
   <div id="view-room" class="room-shell hidden">
     <header class="room-topbar">
       <div class="room-topbar-inner">
         <div class="room-brand-mini">
           <span class="brand-word">MusicK</span>
-          <span class="brand-pill" id="room-role-badge">Host</span>
+          <span class="brand-pill admin-pill" id="room-role-badge">Admin</span>
         </div>
 
         <div class="room-meta-pills">
@@ -170,8 +184,8 @@
         </div>
 
         <div class="topbar-controls">
+          <button class="pill-btn stage-launch host-only" id="btn-launch-stage">🎤 <span data-i18n="openStageBtn">เปิดจอเวที</span></button>
           <button class="pill-btn host-only" id="btn-open-tuner">🎚️ <span data-i18n="audioTunerBtn">Audio Tuner</span></button>
-          <button class="pill-btn host-only" id="btn-tv-mode">📺 <span data-i18n="tvModeBtn">TV Mode</span></button>
           <button class="pill-btn" id="btn-room-lang" data-i18n="navLang">EN</button>
           <button class="btn-danger" id="btn-leave-room" data-i18n="leaveBtn">ออก</button>
         </div>
@@ -186,8 +200,8 @@
             <div id="yt-player-container"></div>
             <div id="stage-idle" class="stage-idle">
               <div class="stage-idle-icon">🎵</div>
-              <h2 data-i18n="idleStageTitle">ยังไม่มีเพลงในคิว</h2>
-              <p data-i18n="idleStageSub">วางลิงก์ YouTube หรือค้นหาเพลงด้านบน เพื่อเริ่มปาร์ตี้เลย!</p>
+              <h2 data-i18n="idleStageTitle">เวทีพร้อมแล้ว! ยังไม่มีเพลงในคิว</h2>
+              <p data-i18n="idleStageSub">สแกน QR หรือวางลิงก์ YouTube เพื่อเริ่มเพลงแรกเลย!</p>
             </div>
             <div id="emoji-overlay" class="emoji-overlay"></div>
             <div id="message-overlay" class="message-overlay pos-bottom"></div>
@@ -196,7 +210,10 @@
           <div class="player-bar">
             <div class="now-playing-row">
               <div class="now-playing-meta">
-                <div class="now-label" data-i18n="nowPlaying">กำลังเล่น</div>
+                <div class="now-label">
+                  <span class="eq-bars" id="room-eq-bars"><span></span><span></span><span></span><span></span></span>
+                  <span data-i18n="nowPlaying">กำลังเล่น / ร้องอยู่</span>
+                </div>
                 <div class="now-title" id="now-playing-title">—</div>
                 <div class="now-sub" id="now-playing-sub"></div>
               </div>
@@ -207,9 +224,7 @@
               </div>
             </div>
 
-            <div id="guest-muted-banner" class="hidden" style="font-size:0.78rem; color:var(--cyan);" data-i18n="guestMutedHint">
-              โหมด Guest: เล่นซิงก์แบบปิดเสียง (เสียงออกที่เครื่อง Host)
-            </div>
+            <div id="guest-muted-banner" class="hidden" style="font-size:0.78rem; color:var(--cyan);" data-i18n="guestMutedHint"></div>
 
             <div class="reaction-row">
               <div class="emoji-bar" id="emoji-bar">
@@ -221,7 +236,7 @@
                 <button class="emoji-btn" data-emoji="🍻">🍻</button>
               </div>
               <form id="form-shoutout" class="shoutout-form">
-                <input type="text" id="input-shoutout" maxlength="100" data-i18n-placeholder="msgInputPlaceholder" placeholder="ส่งข้อความขึ้นจอปาร์ตี้..." />
+                <input type="text" id="input-shoutout" maxlength="100" data-i18n-placeholder="msgInputPlaceholder" placeholder="ส่งข้อความขึ้นจอเวที..." />
                 <button type="submit" class="pill-btn" data-i18n="msgSendBtn">ส่ง</button>
                 <button type="button" class="pill-btn host-only" id="btn-msg-settings" title="Messages & Emoji Settings">⚙️</button>
               </form>
@@ -229,7 +244,7 @@
           </div>
 
           <div class="rhythm-bar host-only">
-            <span data-i18n="rhythmLabel">ไฟจังหวะ:</span>
+            <span data-i18n="rhythmLabel">ไฟจังหวะเวที:</span>
             <div class="rhythm-pills" id="rhythm-pills">
               <button class="rhythm-pill" data-rhythm="off" data-i18n="rhythmOff">ปิด</button>
               <button class="rhythm-pill" data-rhythm="slow" data-i18n="rhythmSlow">ช้า</button>
@@ -239,6 +254,17 @@
           </div>
         </div>
 
+        <!-- Admin Broadcast Announcement Card -->
+        <div class="admin-announce-card host-only">
+          <div style="font-size:0.9rem; font-weight:700; color:var(--gold);" data-i18n="adminAnnounceTitle">📢 ประกาศข้อความขึ้นจอเวที (Admin Broadcast)</div>
+          <form id="form-admin-announce" class="admin-announce-form">
+            <input type="text" id="input-admin-announce" class="input" maxlength="120" data-i18n-placeholder="adminAnnouncePlaceholder" placeholder="พิมพ์ข้อความประกาศ เช่น คิวต่อไปเตรียมตัวหน้าเวทีครับ!" />
+            <button type="submit" class="pill-btn stage-launch" data-i18n="adminAnnounceSend">ประกาศขึ้นจอ</button>
+            <button type="button" class="btn-secondary" id="btn-clear-announce" data-i18n="adminAnnounceClear">ล้างประกาศ</button>
+          </form>
+        </div>
+
+        <!-- Party Recap Card Banner -->
         <div class="recap-bar">
           <div>
             <h4>✨ <span data-i18n="recapBarTitle">Party Recap Card</span></h4>
@@ -269,13 +295,14 @@
 
           <div class="tools-grid">
             <button class="tool-btn" id="btn-copy-code">📋 <span data-i18n="copyCode">คัดลอกรหัส</span></button>
-            <button class="tool-btn" id="btn-copy-link">🔗 <span data-i18n="copyLink">คัดลอกลิงก์</span></button>
-            <button class="tool-btn" id="btn-share-link">📤 <span data-i18n="shareLink">แชร์ลิงก์</span></button>
+            <button class="tool-btn" id="btn-copy-link">🔗 <span data-i18n="copyLink">ลิงก์แขก</span></button>
+            <button class="tool-btn host-only" id="btn-copy-stage-link">🎤 <span data-i18n="copyStageLink">ลิงก์จอเวที</span></button>
             <button class="tool-btn" id="btn-qr-zoom">🔍 <span data-i18n="qrZoom">ขยาย QR</span></button>
             <button class="tool-btn" id="btn-save-qr">💾 <span data-i18n="saveQr">เซฟ QR</span></button>
             <button class="tool-btn" id="btn-open-poster">🖨️ <span data-i18n="posterA4">โปสเตอร์ A4</span></button>
             <button class="tool-btn host-only" id="btn-keep-awake">☀️ <span data-i18n="keepAwake">กันจอดับ</span></button>
             <button class="tool-btn host-only" id="btn-toggle-lock">🔒 <span id="lock-btn-text">ล็อกห้อง</span></button>
+            <button class="tool-btn" id="btn-share-link">📤 <span data-i18n="shareLink">แชร์ลิงก์</span></button>
           </div>
 
           <div style="margin-top:8px;">
@@ -301,9 +328,7 @@
               <input type="checkbox" id="toggle-fair-queue" checked />
               <span data-i18n="fairQueueLabel">Fair Queue (สลับคนขอ)</span>
             </label>
-            <div style="display:flex; align-items:center; gap:6px;">
-              <button class="btn-danger" id="btn-clear-queue" style="padding:4px 10px; font-size:0.75rem;" data-i18n="clearQueueBtn">ล้างคิว</button>
-            </div>
+            <button class="btn-danger" id="btn-clear-queue" style="padding:4px 10px; font-size:0.75rem;" data-i18n="clearQueueBtn">ล้างคิว</button>
           </div>
 
           <div id="queue-list" class="queue-list"></div>
@@ -311,6 +336,62 @@
         </div>
       </div>
     </main>
+  </div>
+
+  <!-- ==================== VIEW 4: DEDICATED SINGER / STAGE SCREEN (#/stage/CODE) ==================== -->
+  <div id="view-stage" class="stage-screen hidden">
+    <header class="stage-top-hud">
+      <div style="display:flex; align-items:center; gap:12px;">
+        <span class="brand-word" style="font-size:1.55rem;">MusicK</span>
+        <span class="brand-pill stage-pill" data-i18n="stageLiveBadge">LIVE STAGE</span>
+        <span class="meta-chip" id="stage-room-name">MusicK Party</span>
+        <span class="meta-chip">👥 <span id="stage-online-count">1</span></span>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <button class="pill-btn active" id="btn-stage-audio">🔊 <span id="stage-audio-label" data-i18n="stageAudioOn">เสียงเปิดอยู่</span></button>
+        <button class="pill-btn" id="btn-stage-fullscreen">⛶ <span data-i18n="stageFullscreen">เต็มจอ</span></button>
+        <button class="btn-danger" id="btn-stage-exit" data-i18n="leaveBtn">ออก</button>
+      </div>
+    </header>
+
+    <div id="stage-announcement-bar" class="stage-announcement-bar hidden"></div>
+
+    <div class="stage-video-wrap">
+      <div id="stage-video-frame" class="stage-video-frame rhythm-medium">
+        <div id="stage-yt-container"></div>
+        <div id="stage-screen-idle" class="stage-idle">
+          <div class="stage-idle-icon">🎤</div>
+          <h2 data-i18n="idleStageTitle">เวทีพร้อมแล้ว! ยังไม่มีเพลงในคิว</h2>
+          <p data-i18n="idleStageSub">สแกน QR มุมขวาล่างเพื่อขอเพลง YouTube ขึ้นเวทีได้เลย!</p>
+        </div>
+        <div id="stage-emoji-overlay" class="emoji-overlay"></div>
+        <div id="stage-message-overlay" class="message-overlay pos-bottom"></div>
+      </div>
+    </div>
+
+    <footer class="stage-bottom-dock">
+      <div class="stage-now-card">
+        <div class="now-label">
+          <span class="eq-bars" id="stage-eq-bars"><span></span><span></span><span></span><span></span></span>
+          <span data-i18n="nowPlaying">กำลังเล่น / ร้องอยู่</span>
+        </div>
+        <div class="stage-now-title" id="stage-now-title">—</div>
+        <div class="stage-singer-badge" id="stage-now-singer">🎤 —</div>
+      </div>
+
+      <div class="stage-upnext-panel">
+        <div class="stage-upnext-label" data-i18n="stageUpNextHeader">🎤 คิวต่อไป — เตรียมตัวหน้าเวที!</div>
+        <div class="stage-upnext-list" id="stage-upnext-list"></div>
+      </div>
+
+      <div class="stage-qr-dock">
+        <img id="stage-qr-img" alt="Stage QR" />
+        <div class="stage-qr-text">
+          <small data-i18n="stageScanLabel">สแกน QR ขอเพลง</small>
+          <strong id="stage-room-code">-----</strong>
+        </div>
+      </div>
+    </footer>
   </div>
 
   <!-- ==================== MODALS ==================== -->
@@ -332,7 +413,7 @@
               <input type="checkbox" id="tuner-autofade" checked />
               <span data-i18n="autoFadeLabel">Auto-Fade ระหว่างเพลง</span>
             </label>
-            <div style="font-size:0.78rem; color:var(--muted); margin-top:4px;" data-i18n="autoFadeDesc">ค่อย ๆ เฟดเสียงเบาลงและดังขึ้นอย่างนุ่มนวลเมื่อเปลี่ยนเพลง</div>
+            <div style="font-size:0.78rem; color:var(--muted); margin-top:4px;" data-i18n="autoFadeDesc"></div>
           </div>
           <div class="tuner-row">
             <label>
@@ -421,21 +502,21 @@
           <button class="modal-close" data-close-modal="modal-msg-settings">✕</button>
         </div>
         <div class="form-stack" style="gap:14px;">
-          <label class="toggle-label"><input type="checkbox" id="set-emojis-enabled" checked /> <span data-i18n="enableEmojis">เปิดการส่งอีโมจิลอยขึ้นจอ</span></label>
-          <label class="toggle-label"><input type="checkbox" id="set-messages-enabled" checked /> <span data-i18n="enableMessages">เปิดการส่งข้อความขึ้นจอ</span></label>
-          <label class="toggle-label"><input type="checkbox" id="set-profanity-filter" checked /> <span data-i18n="profanityLabel">กรองคำหยาบอัตโนมัติ (ไทย/EN)</span></label>
+          <label class="toggle-label"><input type="checkbox" id="set-emojis-enabled" checked /> <span data-i18n="enableEmojis"></span></label>
+          <label class="toggle-label"><input type="checkbox" id="set-messages-enabled" checked /> <span data-i18n="enableMessages"></span></label>
+          <label class="toggle-label"><input type="checkbox" id="set-profanity-filter" checked /> <span data-i18n="profanityLabel"></span></label>
           <div>
-            <div style="font-size:0.85rem; margin-bottom:6px;" data-i18n="msgPosLabel">ตำแหน่งข้อความ</div>
+            <div style="font-size:0.85rem; margin-bottom:6px;" data-i18n="msgPosLabel"></div>
             <select id="set-msg-position" class="input">
-              <option value="bottom" data-i18n="posBottom">ด้านล่างวิดีโอ</option>
-              <option value="top" data-i18n="posTop">ด้านบนวิดีโอ</option>
+              <option value="bottom" data-i18n="posBottom"></option>
+              <option value="top" data-i18n="posTop"></option>
             </select>
           </div>
           <div>
-            <div style="font-size:0.85rem; margin-bottom:6px;" data-i18n="msgStyleLabel">รูปแบบการแสดงผล</div>
+            <div style="font-size:0.85rem; margin-bottom:6px;" data-i18n="msgStyleLabel"></div>
             <select id="set-msg-style" class="input">
-              <option value="popup" data-i18n="stylePopup">เด้งขึ้น (Pop-up)</option>
-              <option value="scroll" data-i18n="styleScroll">วิ่งผ่านจอ (Marquee)</option>
+              <option value="popup" data-i18n="stylePopup"></option>
+              <option value="scroll" data-i18n="styleScroll"></option>
             </select>
           </div>
         </div>
@@ -451,10 +532,9 @@
           <button class="modal-close" data-close-modal="modal-guide">✕</button>
         </div>
         <div style="color:var(--muted); font-size:0.9rem; line-height:1.7; display:flex; flex-direction:column; gap:10px;">
-          <p><strong style="color:#fff;">1. Speaker Host (เครื่องหลัก):</strong> เปิดเว็บนี้บนคอมพิวเตอร์ แท็บเล็ต หรือ Smart TV ที่ต่อลำโพง กดสร้างห้องแล้วเปิดโหมด TV Mode หรือพิมพ์โปสเตอร์ A4 แปะไว้ในงานได้เลย</p>
-          <p><strong style="color:#fff;">2. Party Guest (เพื่อนในงาน):</strong> สแกน QR Code จากมือถือ กรอกชื่อเล่น แล้ววางลิงก์ YouTube เพื่อเพิ่มเข้าคิวได้ทันที</p>
-          <p><strong style="color:#fff;">3. Fair Queue & Audio Tuner:</strong> เปิด Fair Queue เพื่อให้ทุกคนได้สลับกันฟังเพลงอย่างยุติธรรม และใช้ Audio Tuner ปรับเพดานเสียง/Auto-Fade/ความเร็วเพลงตามบรรยากาศงาน</p>
-          <p><strong style="color:#fff;">4. Party Recap Card:</strong> จบงานแล้วกดสร้างการ์ดสรุปปาร์ตี้ สุ่มธีมนีออนแล้วเซฟลงเครื่องไปแชร์ต่อได้เลย!</p>
+          <p><strong style="color:#fff;">1. Admin Control Deck (จอแอดมิน):</strong> สร้างห้อง คุมคิวเพลง กดเล่นทันที/ดันขึ้นบน/ข้ามเพลง ส่งประกาศขึ้นจอเวที ปรับ Audio Tuner และเตะคนออกได้</p>
+          <p><strong style="color:#fff;">2. Stage / Singer Screen (จอเวทีคนร้อง):</strong> กดปุ่ม <strong>เปิดจอเวที</strong> จากหน้าแอดมิน หรือเปิดลิงก์ <code>#/stage/รหัสห้อง</code> บนทีวี/โปรเจกเตอร์ เพื่อแสดง MV เต็มจอ คิวร้องถัดไป อีโมจิลอย และ QR Code มุมจอ</p>
+          <p><strong style="color:#fff;">3. Party Guest (มือถือแขก):</strong> สแกน QR จากจอเวทีหรือโปสเตอร์ A4 เพื่อขอเพลง YouTube และส่งข้อความ/อีโมจิขึ้นจอเวทีได้ทันที</p>
         </div>
       </div>
     </div>
@@ -469,8 +549,8 @@
         </div>
         <p style="color:var(--muted); font-size:0.9rem; line-height:1.65; margin-bottom:18px;" data-i18n="privacyBody"></p>
         <div class="modal-actions">
-          <button class="btn-danger" id="btn-delete-local-data" data-i18n="deleteLocalBtn">ลบข้อมูล MusicK ในเครื่องนี้</button>
-          <button class="btn-secondary" data-close-modal="modal-privacy" data-i18n="closeBtn">ปิด</button>
+          <button class="btn-danger" id="btn-delete-local-data" data-i18n="deleteLocalBtn"></button>
+          <button class="btn-secondary" data-close-modal="modal-privacy" data-i18n="closeBtn"></button>
         </div>
       </div>
     </div>
@@ -478,7 +558,7 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.4/build/qrcode.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
   <script src="https://www.youtube.com/iframe_api"></script>
   <script src="./i18n.js"></script>
   <script src="./canvas-tools.js"></script>
