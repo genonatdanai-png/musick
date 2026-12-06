@@ -3,7 +3,7 @@
 
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
 import {
-  getDatabase, ref, set, get, update, push, remove, onValue, onChildAdded, onDisconnect
+  getDatabase, ref, set, get, update, push, remove, onValue, onChildAdded, onDisconnect, runTransaction, query, limitToLast
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js';
 import { KaraokeStudio } from './karaoke-studio.js';
 
@@ -119,7 +119,32 @@ function generateRoomCode() {
 }
 
 function randomToken() {
-  return (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).replace(/-/g, '');
+  if (crypto.getRandomValues) {
+    const arr = new Uint8Array(16);
+    crypto.getRandomValues(arr);
+    return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return String(Date.now()) + Math.random().toString(36).slice(2);
+}
+
+async function sha256Hex(str) {
+  if (crypto.subtle) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+    return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return str;
+}
+
+// Prevent Firebase INVALID_KEY crash when nicknames contain . # $ [ ] /
+function sanitizeFbKey(key) {
+  const clean = String(key || 'anon').replace(/[.#$\[\]\/]/g, '_').trim().slice(0, 32);
+  return clean || 'anon';
+}
+
+function safeThumbnailUrl(url, videoId) {
+  const fallback = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+  if (typeof url === 'string' && /^https:\/\//i.test(url)) return url;
+  return fallback;
 }
 
 function getBaseUrl() {
@@ -285,12 +310,13 @@ function localWriteRoom(code, roomObj) {
 async function dbCreateRoom(name) {
   const code = generateRoomCode();
   const hostToken = randomToken();
+  const hostTokenHash = await sha256Hex(hostToken);
   const roomObj = {
     code,
-    name: name || 'MusicK Party',
-    hostToken,
-    createdAt: Date.now(),
-    lastActivity: Date.now(),
+    name: String(name || 'MusicK Party').trim().slice(0, 40) || 'MusicK Party',
+    hostTokenHash,
+    createdAt: serverNow(),
+    lastActivity: serverNow(),
     locked: false,
     announcement: '',
     settings: {
@@ -301,7 +327,7 @@ async function dbCreateRoom(name) {
     currentTrack: null,
     queue: [],
     history: [],
-    playback: { status: 'idle', position: 0, speed: 1, updatedAt: Date.now() },
+    playback: { status: 'idle', position: 0, speed: 1, updatedAt: serverNow() },
     participants: {},
     kicked: {},
     stats: { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {} },
@@ -319,19 +345,30 @@ async function dbGetRoom(code) {
   return localReadRoom(code);
 }
 
+// Atomic transaction mutation on Firebase to prevent race conditions & never wipe liveMic/webrtc/events!
 async function dbMutateRoom(code, mutator) {
-  const raw = await dbGetRoom(code);
+  if (state.useFirebase) {
+    let result = null;
+    await runTransaction(ref(state.db, `rooms/${code}`), (raw) => {
+      if (!raw) return raw;
+      const updated = mutator(raw);
+      if (!updated) return; // abort transaction cleanly
+      updated.lastActivity = serverNow();
+      result = updated;
+      return updated;
+    });
+    return result;
+  }
+  const raw = localReadRoom(code);
   if (!raw) return null;
   const updated = mutator(raw);
   if (!updated) return null;
-  updated.lastActivity = Date.now();
-  if (state.useFirebase) await set(ref(state.db, `rooms/${code}`), updated);
-  else localWriteRoom(code, updated);
+  localWriteRoom(code, updated);
   return updated;
 }
 
 async function dbSendEvent(code, eventObj) {
-  const payload = { ...eventObj, id: randomToken(), ts: Date.now() };
+  const payload = { ...eventObj, id: randomToken(), ts: serverNow() };
   if (state.useFirebase) {
     await push(ref(state.db, `rooms/${code}/events`), payload);
   } else {
@@ -363,7 +400,12 @@ async function joinRoom({ code, nickname, hostToken = null, mode = 'auto' }) {
 
   let role = 'guest';
   if (mode === 'stage') role = 'stage';
-  else if (hostToken && hostToken === raw.hostToken) role = 'host';
+  else if (hostToken) {
+    const tokenHash = await sha256Hex(hostToken);
+    if ((raw.hostTokenHash && tokenHash === raw.hostTokenHash) || (raw.hostToken && hostToken === raw.hostToken)) {
+      role = 'host';
+    }
+  }
 
   if (role === 'guest') {
     if (raw.kicked && raw.kicked[state.clientId]) { showToast(t('toastKicked')); return; }
@@ -400,8 +442,9 @@ async function joinRoom({ code, nickname, hostToken = null, mode = 'auto' }) {
     });
     state.unsubscribers.push(unsubRoom);
 
-    const joinedAt = Date.now();
-    const unsubEvents = onChildAdded(ref(state.db, `rooms/${code}/events`), (snap) => {
+    const joinedAt = serverNow();
+    const recentEventsQuery = query(ref(state.db, `rooms/${code}/events`), limitToLast(20));
+    const unsubEvents = onChildAdded(recentEventsQuery, (snap) => {
       const ev = snap.val();
       if (!ev || ev.ts < joinedAt - 2000) return;
       handleLiveEvent(ev);
@@ -508,23 +551,24 @@ async function addTrackToRoom(track) {
     videoId: track.videoId,
     title: String(track.title || `YouTube (${track.videoId})`).slice(0, 140),
     author: String(track.author || 'YouTube').slice(0, 80),
-    thumbnail: track.thumbnail || `https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg`,
+    thumbnail: safeThumbnailUrl(track.thumbnail, track.videoId),
     durationSec: Number(track.durationSec) || 0,
-    addedBy: state.nickname || 'Guest',
+    addedBy: String(state.nickname || 'Guest').slice(0, 24),
     addedByClientId: state.clientId,
-    addedAt: Date.now(),
+    addedAt: serverNow(),
   };
 
   await dbMutateRoom(state.roomCode, (raw) => {
     raw.queue = Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {});
-    if (raw.queue.length >= 300) return raw;
+    if (raw.queue.length >= 300) return null;
     raw.stats = raw.stats || { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {} };
     raw.stats.requesterCounts = raw.stats.requesterCounts || {};
-    raw.stats.requesterCounts[item.addedBy] = (raw.stats.requesterCounts[item.addedBy] || 0) + 1;
+    const safeKey = sanitizeFbKey(item.addedBy);
+    raw.stats.requesterCounts[safeKey] = (raw.stats.requesterCounts[safeKey] || 0) + 1;
 
     if (!raw.currentTrack) {
       raw.currentTrack = item;
-      raw.playback = { status: 'playing', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: Date.now() };
+      raw.playback = { status: 'playing', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: serverNow() };
     } else {
       raw.queue.push(item);
       if (raw.settings?.fairQueue) raw.queue = applyFairQueue(raw.queue);
@@ -549,10 +593,10 @@ async function advanceTrack(expectedTrackId = null) {
     }
     if (raw.queue.length > 0) {
       raw.currentTrack = raw.queue.shift();
-      raw.playback = { status: 'playing', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: Date.now() };
+      raw.playback = { status: 'playing', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: serverNow() };
     } else {
       raw.currentTrack = null;
-      raw.playback = { status: 'idle', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: Date.now() };
+      raw.playback = { status: 'idle', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: serverNow() };
     }
     return raw;
   });
