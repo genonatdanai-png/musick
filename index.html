@@ -50,6 +50,7 @@
             <input type="text" id="input-host-room-name" class="input" maxlength="40" data-i18n-placeholder="hostRoomNamePlaceholder" placeholder="ชื่อห้อง / ชื่อร้าน (เช่น MusicK Live Bar)" />
             <input type="text" id="input-host-nickname" class="input" maxlength="24" data-i18n-placeholder="hostNicknamePlaceholder" placeholder="ชื่อแอดมิน (เช่น Admin DJ)" />
             <button type="submit" class="btn-primary-host" data-i18n="hostBtn">สร้างห้อง & เปิดจอแอดมิน</button>
+            <button type="button" id="btn-create-karaoke" class="pill-btn mic-launch" style="width:100%; justify-content:center; padding:12px 16px; border-radius:14px; font-size:0.94rem;">🎙️ เปิดโหมดห้องคาราโอเกะ (ต่อหูฟัง/ไมค์ร้องสด)</button>
             <button type="button" id="btn-rejoin-last" class="btn-secondary hidden" data-i18n="rejoinBtn">กลับเข้าห้องล่าสุด</button>
           </form>
         </div>
@@ -173,6 +174,7 @@
         <div class="room-meta-pills">
           <span class="meta-chip" id="topbar-room-name">MusicK Party</span>
           <span class="meta-chip">👥 <span id="topbar-online-count">1</span></span>
+          <span class="live-mic-pill hidden" id="room-live-mic-badge">🔴 LIVE ON MIC: —</span>
         </div>
 
         <div class="search-bar-wrap">
@@ -184,6 +186,7 @@
         </div>
 
         <div class="topbar-controls">
+          <button class="pill-btn mic-launch" id="btn-open-karaoke">🎙️ <span>ไมค์คาราโอเกะ</span></button>
           <button class="pill-btn stage-launch host-only" id="btn-launch-stage">🎤 <span data-i18n="openStageBtn">เปิดจอเวที</span></button>
           <button class="pill-btn host-only" id="btn-open-tuner">🎚️ <span data-i18n="audioTunerBtn">Audio Tuner</span></button>
           <button class="pill-btn" id="btn-room-lang" data-i18n="navLang">EN</button>
@@ -346,6 +349,7 @@
         <span class="brand-pill stage-pill" data-i18n="stageLiveBadge">LIVE STAGE</span>
         <span class="meta-chip" id="stage-room-name">MusicK Party</span>
         <span class="meta-chip">👥 <span id="stage-online-count">1</span></span>
+        <span class="live-mic-pill hidden" id="stage-live-mic-badge">🔴 LIVE ON MIC: —</span>
       </div>
       <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
         <button class="pill-btn active" id="btn-stage-audio">🔊 <span id="stage-audio-label" data-i18n="stageAudioOn">เสียงเปิดอยู่</span></button>
@@ -395,6 +399,90 @@
         </div>
       </div>
     </footer>
+  </div>
+
+  <!-- Online Karaoke Mic Studio Modal -->
+  <div id="modal-karaoke" class="modal-backdrop hidden">
+    <div class="neon-border modal-box" style="max-width:580px;">
+      <div class="neon-inner" style="padding:22px;">
+        <div class="modal-header">
+          <h3>🎙️ <span>ห้องคาราโอเกะออนไลน์ — Karaoke Mic Studio</span></h3>
+          <button class="modal-close" data-close-modal="modal-karaoke">✕</button>
+        </div>
+
+        <div style="padding:9px 12px; border-radius:12px; background:rgba(0,229,255,0.1); border:1px solid rgba(0,229,255,0.3); font-size:0.8rem; color:#bae6fd; margin-bottom:14px;">
+          🎧 <strong>คำแนะนำ:</strong> เสียบหูฟังหรือไมค์ร้องเพลงเพื่อเปิดฟังเสียงตัวเองแบบไร้เสียงหอน (Echo/Reverb สดแบบตู้คาราโอเกะ!)
+        </div>
+
+        <canvas id="mic-waveform-canvas" class="mic-wave-canvas" width="520" height="76"></canvas>
+
+        <div class="tuner-row" style="margin-bottom:12px;">
+          <label style="font-size:0.82rem; color:var(--muted);">เลือกไมโครโฟน / หูฟัง (Input Device)</label>
+          <select id="mic-device-select" class="input" style="padding:9px 12px; font-size:0.86rem;">
+            <option value="">Default Microphone</option>
+          </select>
+        </div>
+
+        <div class="karaoke-btn-row">
+          <button class="btn-primary-guest" id="btn-mic-toggle" style="padding:11px 10px; font-size:0.86rem;">🎙️ เปิดไมค์</button>
+          <button class="btn-primary-host" id="btn-mic-broadcast" style="padding:11px 10px; font-size:0.86rem;">📡 ขึ้นไมค์ร้องสด</button>
+          <button class="btn-secondary" id="btn-mic-record" style="padding:11px 10px; font-size:0.86rem;">🔴 อัดเสียง</button>
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+          <label class="toggle-label" style="font-size:0.88rem; font-weight:700; color:var(--cyan);">
+            <input type="checkbox" id="mic-monitor-toggle" checked />
+            <span>🎧 เปิดเสียงย้อนกลับเข้าหูฟังเวลาร้อง (Voice Return)</span>
+          </label>
+          <span id="mic-live-status-text" style="font-size:0.8rem; color:var(--muted);">ไมค์ปิดอยู่</span>
+        </div>
+
+        <div class="tuner-row" style="margin-bottom:12px;">
+          <label><span>🎧 ความดังเสียงย้อนกลับเข้าหูฟัง (Voice Return Vol)</span><span id="val-monitor-vol" style="color:var(--green);">140%</span></label>
+          <input type="range" id="slider-monitor-vol" class="tuner-slider" min="0" max="200" step="5" value="140" />
+        </div>
+
+        <div class="tuner-row" style="margin-bottom:14px;">
+          <label><span>🎵 ความดังเพลงดนตรี YouTube (Music Balance)</span><span id="val-karaoke-music" style="color:var(--gold);">75%</span></label>
+          <input type="range" id="slider-karaoke-music" class="tuner-slider" min="10" max="100" step="5" value="75" />
+        </div>
+
+        <div style="font-size:0.8rem; color:var(--muted); margin-bottom:6px;">โหมดเสียงร้อง (Vocal Presets)</div>
+        <div class="karaoke-preset-grid" id="karaoke-presets">
+          <button class="pill-btn active" data-vpreset="ktv" style="justify-content:center;">🎤 KTV</button>
+          <button class="pill-btn" data-vpreset="concert" style="justify-content:center;">🏟️ Hall</button>
+          <button class="pill-btn" data-vpreset="studio" style="justify-content:center;">🎧 Studio</button>
+          <button class="pill-btn" data-vpreset="dry" style="justify-content:center;">🎙️ Dry</button>
+        </div>
+
+        <div class="tuner-row">
+          <label><span>🎙️ ความดังไมค์ (Mic Gain)</span><span id="val-mic-gain" style="color:var(--cyan);">120%</span></label>
+          <input type="range" id="slider-mic-gain" class="tuner-slider" min="0" max="200" step="5" value="120" />
+        </div>
+        <div class="tuner-row">
+          <label><span>✨ เสียงก้องคาราโอเกะ (Echo)</span><span id="val-mic-echo" style="color:var(--pink);">25%</span></label>
+          <input type="range" id="slider-mic-echo" class="tuner-slider" min="0" max="80" step="2" value="25" />
+        </div>
+        <div class="tuner-row">
+          <label><span>🏛️ ความก้องห้องโถง (Hall Reverb)</span><span id="val-mic-reverb" style="color:var(--purple);">35%</span></label>
+          <input type="range" id="slider-mic-reverb" class="tuner-slider" min="0" max="90" step="5" value="35" />
+        </div>
+        <div class="tuner-row" style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+          <div>
+            <label><span>Bass</span><span id="val-mic-bass">+2 dB</span></label>
+            <input type="range" id="slider-mic-bass" class="tuner-slider" min="-10" max="12" step="1" value="2" />
+          </div>
+          <div>
+            <label><span>Treble</span><span id="val-mic-treble">+2 dB</span></label>
+            <input type="range" id="slider-mic-treble" class="tuner-slider" min="-10" max="12" step="1" value="2" />
+          </div>
+        </div>
+        <div class="tuner-row" style="margin-bottom:0; padding-top:10px; border-top:1px solid var(--border);">
+          <label><span>🔊 ความดังเสียงนักร้องสดจากเพื่อนในห้อง</span><span id="val-singer-vol" style="color:var(--green);">100%</span></label>
+          <input type="range" id="slider-singer-vol" class="tuner-slider" min="0" max="100" step="5" value="100" />
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- ==================== MODALS ==================== -->

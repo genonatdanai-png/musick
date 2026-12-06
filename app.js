@@ -5,6 +5,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/fireba
 import {
   getDatabase, ref, set, get, update, push, remove, onValue, onChildAdded, onDisconnect
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js';
+import { KaraokeStudio } from './karaoke-studio.js';
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const BAD_WORDS = [
@@ -45,7 +46,15 @@ const state = {
   isMuted: false,
   vizTimer: null,
   seenEvents: new Set(),
+  karaoke: null,
+  waveRaf: null,
+  serverTimeOffset: 0,
+  lastSeekTs: 0,
 };
+
+function serverNow() {
+  return Date.now() + (state.serverTimeOffset || 0);
+}
 sessionStorage.setItem('musick_client_id', state.clientId);
 
 const $ = (id) => document.getElementById(id);
@@ -59,6 +68,10 @@ function initBackend() {
       const app = initializeApp(cfg);
       state.db = getDatabase(app);
       state.useFirebase = true;
+      // Sync clock with Firebase server to eliminate cross-device clock skew!
+      onValue(ref(state.db, '.info/serverTimeOffset'), (snap) => {
+        state.serverTimeOffset = Number(snap.val()) || 0;
+      });
       $('sync-engine-label').textContent = 'Firebase Realtime • Online';
       $('demo-mode-banner').classList.add('hidden');
       return;
@@ -418,12 +431,13 @@ async function joinRoom({ code, nickname, hostToken = null, mode = 'auto' }) {
 
   renderQrCode(code);
   renderActiveView();
+  if (state.karaoke) state.karaoke.attachRoomSignaling(code);
 
   if (role === 'host' || role === 'stage') {
     state.syncInterval = setInterval(() => {
-      // Broadcast playback from whichever active screen is unmuted (or host if stage isn't present)
+      // High-precision 1.5s sync from whichever active screen is unmuted
       if (!state.isMuted) broadcastPlayback();
-    }, 3000);
+    }, 1500);
   }
 }
 
@@ -462,6 +476,10 @@ if (state.bc) {
 
 async function leaveRoom() {
   const prevCode = state.roomCode;
+  if (state.karaoke) {
+    state.karaoke.stopMic();
+    state.karaoke.detachRoomSignaling();
+  }
   cleanupSubscriptions();
   destroyPlayer();
   if (prevCode) {
@@ -649,6 +667,10 @@ function ensurePlayerAndPlay(track) {
               else e.target.setVolume(targetVol);
             }
             e.target.playVideo();
+            // Immediately align to live room timestamp on ready
+            if (state.room?.playback) {
+              setTimeout(() => syncRemotePlayback(state.room.playback, true), 250);
+            }
           } catch (_) {}
         },
         onStateChange: (e) => {
@@ -683,7 +705,7 @@ async function broadcastPlayback(forceStatus) {
     const ytState = state.ytPlayer.getPlayerState ? state.ytPlayer.getPlayerState() : -1;
     const status = forceStatus || (ytState === 1 ? 'playing' : ytState === 2 ? 'paused' : 'idle');
     const position = state.ytPlayer.getCurrentTime ? state.ytPlayer.getCurrentTime() : 0;
-    const playback = { status, position, speed: state.room.settings?.playbackSpeed || 1, updatedAt: Date.now() };
+    const playback = { status, position, speed: state.room.settings?.playbackSpeed || 1, updatedAt: serverNow() };
     if (state.useFirebase) {
       await update(ref(state.db, `rooms/${state.roomCode}/playback`), playback);
     } else {
@@ -693,16 +715,22 @@ async function broadcastPlayback(forceStatus) {
   } catch (_) {}
 }
 
-function syncRemotePlayback(playback) {
+function syncRemotePlayback(playback, forceImmediate = false) {
   if (!state.ytPlayer || !playback) return;
   if (state.role === 'host' && !state.isMuted) return; // Admin is local master when unmuted
   try {
-    if (typeof state.ytPlayer.setPlaybackRate === 'function') state.ytPlayer.setPlaybackRate(playback.speed || 1);
+    const spd = playback.speed || 1;
+    if (typeof state.ytPlayer.setPlaybackRate === 'function') state.ytPlayer.setPlaybackRate(spd);
     if (playback.status === 'playing') {
       const current = state.ytPlayer.getCurrentTime ? state.ytPlayer.getCurrentTime() : 0;
-      const elapsed = (Date.now() - (playback.updatedAt || Date.now())) / 1000;
-      const target = (playback.position || 0) + Math.max(0, elapsed * (playback.speed || 1));
-      if (Math.abs(current - target) > 2.0) state.ytPlayer.seekTo(target, true);
+      const elapsed = Math.max(0, (serverNow() - (playback.updatedAt || serverNow())) / 1000);
+      const target = (playback.position || 0) + elapsed * spd;
+      const drift = Math.abs(current - target);
+      const threshold = forceImmediate ? 0.35 : 0.45;
+      if (drift > threshold && (forceImmediate || Date.now() - state.lastSeekTs > 2200)) {
+        state.lastSeekTs = Date.now();
+        state.ytPlayer.seekTo(target, true);
+      }
       if (state.ytPlayer.getPlayerState && state.ytPlayer.getPlayerState() !== 1) state.ytPlayer.playVideo();
     } else if (playback.status === 'paused') {
       if (state.ytPlayer.getPlayerState && state.ytPlayer.getPlayerState() === 1) state.ytPlayer.pauseVideo();
@@ -1057,6 +1085,7 @@ async function handleSearchSubmit(e) {
 
   const dd = $('search-dropdown');
   const ytSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+  const ytKaraokeUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q + ' karaoke')}`;
   dd.classList.remove('hidden');
   dd.innerHTML = `
     <div style="padding:8px; display:flex; flex-direction:column; gap:10px;">
@@ -1066,6 +1095,7 @@ async function handleSearchSubmit(e) {
           : 'Open YouTube to find your song, then copy & paste the link here (unlimited!).'}
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <a href="${ytKaraokeUrl}" target="_blank" rel="noopener" class="pill-btn mic-launch" style="text-decoration:none;">🎤 ${state.lang === 'th' ? 'ค้นหาคาราโอเกะ YouTube' : 'YouTube Karaoke'}</a>
         <a href="${ytSearchUrl}" target="_blank" rel="noopener" class="pill-btn active" style="text-decoration:none;">🔎 ${t('openYtBtn')}</a>
         <button type="button" class="pill-btn" id="btn-paste-clipboard">📋 ${t('pasteBtn')}</button>
         <button type="button" class="pill-btn" id="btn-close-search">✕</button>
@@ -1172,6 +1202,23 @@ function bindEvents() {
     await joinRoom({ code, nickname, hostToken });
   };
 
+  // Dedicated 1-Click Online Karaoke Mode Button on Landing Page
+  const createKaraokeBtn = $('btn-create-karaoke');
+  if (createKaraokeBtn) {
+    createKaraokeBtn.onclick = async () => {
+      const name = $('input-host-room-name').value.trim() || 'MusicK Karaoke Room';
+      const nickname = $('input-host-nickname').value.trim() || 'Singer';
+      const { code, hostToken } = await dbCreateRoom(name);
+      await joinRoom({ code, nickname, hostToken });
+      // Auto-open Karaoke Mic Studio and turn on mic + voice return!
+      if ($('btn-open-karaoke')) $('btn-open-karaoke').click();
+      if (state.karaoke) {
+        const ok = await state.karaoke.startMic($('mic-device-select')?.value || '');
+        if (ok) showToast('🎤 เปิดโหมดคาราโอเกะ + เสียงย้อนกลับเข้าหูฟังแล้ว!');
+      }
+    };
+  }
+
   // Card 2: Open Dedicated Stage Screen
   $('form-open-stage').onsubmit = async (e) => {
     e.preventDefault();
@@ -1225,6 +1272,7 @@ function bindEvents() {
     if (state.ytPlayer && state.ytPlayer.playVideo) {
       try { state.ytPlayer.playVideo(); } catch (_) {}
     }
+    if (state.karaoke) state.karaoke.resumeRemoteAudios();
     renderStageScreenUI();
   };
   const unmuteOv = $('stage-unmute-overlay');
@@ -1397,6 +1445,9 @@ function bindEvents() {
   };
   $('btn-leave-room').onclick = leaveRoom;
 
+  // ==================== KARAOKE MIC STUDIO ====================
+  initKaraokeStudio();
+
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault(); state.deferredPwaPrompt = e; $('btn-install-pwa').classList.remove('hidden');
   });
@@ -1404,6 +1455,212 @@ function bindEvents() {
     if (!state.deferredPwaPrompt) return;
     state.deferredPwaPrompt.prompt(); await state.deferredPwaPrompt.userChoice;
     state.deferredPwaPrompt = null; $('btn-install-pwa').classList.add('hidden');
+  };
+}
+
+function initKaraokeStudio() {
+  const studio = new KaraokeStudio({
+    getRoomCode: () => state.roomCode,
+    getClientId: () => state.clientId,
+    getNickname: () => state.nickname,
+    useFirebase: () => state.useFirebase,
+    getDb: () => state.db,
+    fbApi: { ref, set, get, update, push, remove, onValue, onChildAdded, onDisconnect },
+    onToast: (msg) => showToast(msg),
+    onStatusChange: (st) => {
+      const micBtn = $('btn-mic-toggle');
+      const liveBtn = $('btn-mic-broadcast');
+      const recBtn = $('btn-mic-record');
+      const statusTxt = $('mic-live-status-text');
+      if (micBtn) micBtn.textContent = st.isMicOn ? '⏹ ปิดไมค์' : '🎙️ เปิดไมค์';
+      if (liveBtn) liveBtn.textContent = st.isBroadcasting ? '⏹ ลงจากไมค์สด' : '📡 ขึ้นไมค์ร้องสด';
+      if (recBtn) recBtn.textContent = st.isRecording ? '⏹ หยุด & เซฟเสียง' : '🔴 อัดเสียง';
+      if (statusTxt) {
+        statusTxt.textContent = st.isBroadcasting
+          ? '🔴 กำลังร้องสดออกลำโพงทั้งห้อง!'
+          : st.isMicOn
+            ? '🟢 ไมค์พร้อมร้อง (โหมดซ้อมในหูฟัง)'
+            : 'ไมค์ปิดอยู่';
+        statusTxt.style.color = st.isBroadcasting ? '#f87171' : st.isMicOn ? 'var(--green)' : 'var(--muted)';
+      }
+
+      // Live On Mic pill in Room & Stage HUD
+      const liveName = st.activeBroadcaster?.nickname || (st.isBroadcasting ? state.nickname : '');
+      [$('room-live-mic-badge'), $('stage-live-mic-badge')].forEach((el) => {
+        if (!el) return;
+        if (liveName) {
+          el.textContent = `🔴 LIVE ON MIC: ${liveName}`;
+          el.classList.remove('hidden');
+        } else {
+          el.classList.add('hidden');
+        }
+      });
+    },
+  });
+  state.karaoke = studio;
+
+  const populateMics = async () => {
+    const sel = $('mic-device-select');
+    if (!sel) return;
+    const devices = await studio.listMicrophones();
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">Default Microphone / Headset</option>`;
+    devices.forEach((d, idx) => {
+      const opt = document.createElement('option');
+      opt.value = d.deviceId;
+      opt.textContent = d.label || `Microphone ${idx + 1}`;
+      sel.appendChild(opt);
+    });
+    if (cur) sel.value = cur;
+  };
+
+  const drawWaveform = () => {
+    const modal = $('modal-karaoke');
+    const canvas = $('mic-waveform-canvas');
+    if (!modal || modal.classList.contains('hidden') || !canvas) {
+      cancelAnimationFrame(state.waveRaf);
+      return;
+    }
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width;
+    const H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+
+    const data = studio.getWaveformData();
+    const grad = ctx.createLinearGradient(0, 0, W, 0);
+    grad.addColorStop(0, '#ff2a85');
+    grad.addColorStop(0.5, '#a855f7');
+    grad.addColorStop(1, '#00e5ff');
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+
+    if (!data) {
+      ctx.moveTo(0, H / 2);
+      ctx.lineTo(W, H / 2);
+    } else {
+      const slice = W / data.length;
+      for (let i = 0; i < data.length; i++) {
+        const y = (data[i] / 128) * (H / 2);
+        if (i === 0) ctx.moveTo(0, y);
+        else ctx.lineTo(i * slice, y);
+      }
+    }
+    ctx.stroke();
+    state.waveRaf = requestAnimationFrame(drawWaveform);
+  };
+
+  const openKaraokeBtn = $('btn-open-karaoke');
+  if (openKaraokeBtn) {
+    openKaraokeBtn.onclick = async () => {
+      openModal('modal-karaoke');
+      await populateMics();
+      cancelAnimationFrame(state.waveRaf);
+      drawWaveform();
+    };
+  }
+
+  $('mic-device-select').onchange = async (e) => {
+    if (studio.isMicOn) await studio.startMic(e.target.value);
+  };
+
+  $('btn-mic-toggle').onclick = async () => {
+    if (studio.isMicOn) {
+      studio.stopMic();
+    } else {
+      const ok = await studio.startMic($('mic-device-select').value);
+      if (ok) {
+        await populateMics();
+        showToast('🎙️ เปิดไมค์คาราโอเกะแล้ว! (ใส่หูฟังเพื่อเสียงชัดไร้หอน)');
+      }
+    }
+  };
+
+  $('btn-mic-broadcast').onclick = async () => {
+    if (studio.isBroadcasting) {
+      await studio.stopBroadcast();
+      showToast('ลงจากไมค์ร้องสดแล้ว');
+    } else {
+      const ok = await studio.startBroadcast();
+      if (ok) {
+        await populateMics();
+        showToast('🔴 กำลังขึ้นไมค์ร้องสดให้ทั้งห้องฟัง!');
+      }
+    }
+  };
+
+  $('btn-mic-record').onclick = () => {
+    if (studio.isRecording) studio.stopRecording();
+    else studio.startRecording();
+  };
+
+  $('mic-monitor-toggle').onchange = (e) => studio.setMonitor(e.target.checked);
+
+  $('slider-monitor-vol').oninput = (e) => {
+    const v = Number(e.target.value);
+    $('val-monitor-vol').textContent = `${v}%`;
+    studio.updateParams({ monitorVol: v / 100 });
+  };
+
+  $('slider-karaoke-music').oninput = (e) => {
+    const v = Number(e.target.value);
+    $('val-karaoke-music').textContent = `${v}%`;
+    if (state.ytPlayer && typeof state.ytPlayer.setVolume === 'function') {
+      try { state.ytPlayer.setVolume(v); } catch (_) {}
+    }
+  };
+
+  const syncSliders = (p) => {
+    $('slider-mic-gain').value = Math.round(p.gain * 100);
+    $('val-mic-gain').textContent = `${Math.round(p.gain * 100)}%`;
+    $('slider-mic-echo').value = Math.round(p.echo * 100);
+    $('val-mic-echo').textContent = `${Math.round(p.echo * 100)}%`;
+    $('slider-mic-reverb').value = Math.round(p.reverb * 100);
+    $('val-mic-reverb').textContent = `${Math.round(p.reverb * 100)}%`;
+    $('slider-mic-bass').value = p.bass;
+    $('val-mic-bass').textContent = `${p.bass >= 0 ? '+' : ''}${p.bass} dB`;
+    $('slider-mic-treble').value = p.treble;
+    $('val-mic-treble').textContent = `${p.treble >= 0 ? '+' : ''}${p.treble} dB`;
+  };
+
+  document.querySelectorAll('#karaoke-presets button').forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll('#karaoke-presets button').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      const p = studio.applyPreset(btn.dataset.vpreset);
+      if (p) syncSliders(p);
+    };
+  });
+
+  $('slider-mic-gain').oninput = (e) => {
+    const v = Number(e.target.value);
+    $('val-mic-gain').textContent = `${v}%`;
+    studio.updateParams({ gain: v / 100 });
+  };
+  $('slider-mic-echo').oninput = (e) => {
+    const v = Number(e.target.value);
+    $('val-mic-echo').textContent = `${v}%`;
+    studio.updateParams({ echo: v / 100 });
+  };
+  $('slider-mic-reverb').oninput = (e) => {
+    const v = Number(e.target.value);
+    $('val-mic-reverb').textContent = `${v}%`;
+    studio.updateParams({ reverb: v / 100 });
+  };
+  $('slider-mic-bass').oninput = (e) => {
+    const v = Number(e.target.value);
+    $('val-mic-bass').textContent = `${v >= 0 ? '+' : ''}${v} dB`;
+    studio.updateParams({ bass: v });
+  };
+  $('slider-mic-treble').oninput = (e) => {
+    const v = Number(e.target.value);
+    $('val-mic-treble').textContent = `${v >= 0 ? '+' : ''}${v} dB`;
+    studio.updateParams({ treble: v });
+  };
+  $('slider-singer-vol').oninput = (e) => {
+    const v = Number(e.target.value);
+    $('val-singer-vol').textContent = `${v}%`;
+    studio.updateParams({ singerListenVol: v / 100 });
   };
 }
 

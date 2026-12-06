@@ -1,5 +1,5 @@
-const CACHE_NAME = 'musick-static-v1';
-const ASSETS = ['./', './index.html', './style.css', './i18n.js', './canvas-tools.js', './firebase-config.js', './app.js', './manifest.json', './icon.svg'];
+const CACHE_NAME = 'musick-static-v2';
+const ASSETS = ['./', './index.html', './style.css', './i18n.js', './canvas-tools.js', './karaoke-studio.js', './firebase-config.js', './app.js', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(ASSETS)).catch(() => {}));

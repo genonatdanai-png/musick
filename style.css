@@ -226,6 +226,57 @@ button:active { transform: scale(0.97); }
 
 .pill-btn.stage-launch:hover { filter: brightness(1.08); }
 
+.pill-btn.mic-launch {
+  background: linear-gradient(120deg, var(--pink), #ff4d4d);
+  color: #fff;
+  border-color: transparent;
+  font-weight: 700;
+  box-shadow: 0 6px 20px rgba(255, 42, 133, 0.36);
+}
+.pill-btn.mic-launch:hover { filter: brightness(1.08); }
+
+.live-mic-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.22);
+  border: 1px solid rgba(239, 68, 68, 0.7);
+  color: #fecaca;
+  font-size: 0.82rem;
+  font-weight: 700;
+  animation: pulseLiveMic 1.4s ease-in-out infinite;
+}
+@keyframes pulseLiveMic {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45); }
+  50% { box-shadow: 0 0 18px 4px rgba(239, 68, 68, 0.35); }
+}
+
+.mic-wave-canvas {
+  width: 100%;
+  height: 76px;
+  border-radius: 14px;
+  background: rgba(5, 7, 14, 0.8);
+  border: 1px solid var(--border);
+  display: block;
+  margin-bottom: 14px;
+}
+
+.karaoke-btn-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.karaoke-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
 .btn-primary-host {
   width: 100%;
   padding: 14px 20px;
