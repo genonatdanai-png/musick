@@ -364,7 +364,8 @@ async function joinRoom({ code, nickname, hostToken = null, mode = 'auto' }) {
   state.roomCode = code;
   state.hostToken = role === 'host' ? hostToken : null;
   state.nickname = role === 'stage' ? 'Stage Screen' : (nickname || (role === 'host' ? 'Admin' : 'Guest'));
-  state.isMuted = role === 'guest';
+  // Start Stage muted so browsers allow instant autoplay, then 1-tap unmute banner unlocks full audio!
+  state.isMuted = role === 'guest' || role === 'stage';
   state.seenEvents.clear();
 
   const participantObj = { clientId: state.clientId, nickname: state.nickname, role, joinedAt: Date.now() };
@@ -608,7 +609,13 @@ function ensurePlayerAndPlay(track) {
   const isStage = state.role === 'stage';
   const mountId = isStage ? 'stage-yt-container' : 'yt-player-container';
   $(isStage ? 'stage-screen-idle' : 'stage-idle').classList.add('hidden');
-  if (!window.YT || !window.YT.Player) return;
+
+  if (!window.YT || !window.YT.Player) {
+    setTimeout(() => {
+      if (state.room?.currentTrack?.id === track.id) ensurePlayerAndPlay(track);
+    }, 350);
+    return;
+  }
 
   const targetVol = state.room?.settings?.volumeCap || 100;
   const autoFade = state.room?.settings?.autoFade !== false;
@@ -622,8 +629,13 @@ function ensurePlayerAndPlay(track) {
       host: 'https://www.youtube-nocookie.com',
       videoId: track.videoId,
       playerVars: {
-        autoplay: 1, rel: 0, modestbranding: 1, playsinline: 1,
-        controls: state.role === 'host' ? 1 : 0,
+        autoplay: 1,
+        mute: state.isMuted || state.role === 'guest' ? 1 : 0,
+        rel: 0,
+        modestbranding: 1,
+        playsinline: 1,
+        controls: state.role === 'guest' ? 0 : 1,
+        origin: location.origin,
       },
       events: {
         onReady: (e) => {
@@ -779,9 +791,13 @@ function renderStageScreenUI() {
   msgOv.classList.toggle('pos-top', room.settings.messagePosition === 'top');
   msgOv.classList.toggle('pos-bottom', room.settings.messagePosition !== 'top');
 
-  // Audio button state
+  // Audio button & 1-tap unmute overlay state
   $('btn-stage-audio').classList.toggle('active', !state.isMuted);
   $('stage-audio-label').textContent = state.isMuted ? t('stageAudioMuted') : t('stageAudioOn');
+  const unmuteBanner = $('stage-unmute-overlay');
+  if (unmuteBanner) {
+    unmuteBanner.classList.toggle('hidden', !state.isMuted || !room.currentTrack);
+  }
 
   // Now Playing
   if (room.currentTrack) {
@@ -1203,6 +1219,17 @@ function bindEvents() {
   };
 
   // Stage Screen HUD buttons
+  const unlockStageAudio = () => {
+    state.isMuted = false;
+    applyAudioSettingsToPlayer();
+    if (state.ytPlayer && state.ytPlayer.playVideo) {
+      try { state.ytPlayer.playVideo(); } catch (_) {}
+    }
+    renderStageScreenUI();
+  };
+  const unmuteOv = $('stage-unmute-overlay');
+  if (unmuteOv) unmuteOv.onclick = unlockStageAudio;
+
   $('btn-stage-audio').onclick = () => {
     state.isMuted = !state.isMuted;
     applyAudioSettingsToPlayer();
