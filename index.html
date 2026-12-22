@@ -49,6 +49,7 @@
           <form id="form-create-room" class="form-stack">
             <input type="text" id="input-host-room-name" class="input" maxlength="40" data-i18n-placeholder="hostRoomNamePlaceholder" placeholder="ชื่อห้อง / ชื่อร้าน (เช่น MusicK Live Bar)" />
             <input type="text" id="input-host-nickname" class="input" maxlength="24" data-i18n-placeholder="hostNicknamePlaceholder" placeholder="ชื่อแอดมิน (เช่น Admin DJ)" />
+            <input type="text" id="input-host-pin" class="input" maxlength="6" inputmode="numeric" autocomplete="off" data-i18n-placeholder="hostPinPlaceholder" placeholder="รหัส PIN เข้าห้อง 4–6 หลัก (ไม่บังคับ)" />
             <button type="submit" class="btn-primary-host" data-i18n="hostBtn">สร้างห้อง & เปิดจอแอดมิน</button>
             <button type="button" id="btn-create-karaoke" class="pill-btn mic-launch" style="width:100%; justify-content:center; padding:12px 16px; border-radius:14px; font-size:0.94rem;">🎙️ เปิดโหมดห้องคาราโอเกะ (ต่อหูฟัง/ไมค์ร้องสด)</button>
             <button type="button" id="btn-rejoin-last" class="btn-secondary hidden" data-i18n="rejoinBtn">กลับเข้าห้องล่าสุด</button>
@@ -78,6 +79,7 @@
           <form id="form-join-room" class="form-stack">
             <input type="text" id="input-guest-code" class="input input-code" maxlength="5" data-i18n-placeholder="guestCodePlaceholder" placeholder="รหัสห้อง 5 หลัก (เช่น AB12C)" required />
             <input type="text" id="input-guest-nickname" class="input" maxlength="24" data-i18n-placeholder="guestNicknamePlaceholder" placeholder="ชื่อเล่นของคุณ (เช่น มินนี่)" />
+            <input type="password" id="input-guest-pin" class="input input-pin hidden" maxlength="6" inputmode="numeric" autocomplete="off" data-i18n-placeholder="guestPinPlaceholder" placeholder="รหัส PIN ห้อง (ถ้ามี)" />
             <button type="submit" class="btn-primary-guest" data-i18n="guestBtn">เข้าร่วมห้องปาร์ตี้</button>
           </form>
         </div>
@@ -150,12 +152,14 @@
           <span class="brand-word">MusicK</span>
           <span class="brand-pill guest-pill">Guest</span>
         </div>
-        <h2 data-i18n="guestJoinHeading">เข้าร่วมห้องปาร์ตี้</h2>
+        <h2 id="direct-join-heading" data-i18n="guestJoinHeading">เข้าร่วมห้องปาร์ตี้</h2>
         <div class="guest-join-code-pill" id="direct-join-code">-----</div>
-        <p id="direct-join-room-status" style="color:var(--muted); font-size:0.88rem; margin-bottom:16px;" data-i18n="guestJoinRoomInfo">กำลังตรวจสอบห้อง...</p>
+        <p id="direct-join-room-status" style="color:var(--muted); font-size:0.88rem; margin-bottom:10px;" data-i18n="guestJoinRoomInfo">กำลังตรวจสอบห้อง...</p>
+        <div id="direct-join-pin-badge" class="pin-alert-badge hidden" data-i18n="pinRequiredMsg">🔒 ห้องนี้ล็อกอยู่ — กรุณากรอกรหัส PIN เพื่อเข้าห้อง</div>
         <form id="form-direct-join" class="form-stack">
           <input type="text" id="input-direct-nickname" class="input" maxlength="24" data-i18n-placeholder="guestNicknamePlaceholder" placeholder="ชื่อเล่นของคุณ" required />
-          <button type="submit" class="btn-primary-guest" data-i18n="guestBtn">เข้าร่วมห้องปาร์ตี้</button>
+          <input type="password" id="input-direct-pin" class="input input-pin hidden" maxlength="6" inputmode="numeric" autocomplete="off" data-i18n-placeholder="guestPinPlaceholder" placeholder="รหัส PIN ห้อง (ถ้ามี)" />
+          <button type="submit" id="btn-direct-submit" class="btn-primary-guest" data-i18n="guestBtn">เข้าร่วมห้องปาร์ตี้</button>
           <button type="button" id="btn-direct-back" class="btn-secondary" data-i18n="backHome">กลับหน้าแรก</button>
         </form>
       </div>
@@ -186,6 +190,8 @@
         </div>
 
         <div class="topbar-controls">
+          <button class="pill-btn" id="btn-open-catalog">📚 <span data-i18n="catalogBtn">คลังเพลง & ประวัติ</span></button>
+          <button class="pill-btn" id="btn-open-playlist">📋 <span data-i18n="playlistBtn">เพลย์ลิสต์</span></button>
           <button class="pill-btn mic-launch" id="btn-open-karaoke">🎙️ <span>ไมค์คาราโอเกะ</span></button>
           <button class="pill-btn stage-launch host-only" id="btn-launch-stage">🎤 <span data-i18n="openStageBtn">เปิดจอเวที</span></button>
           <button class="pill-btn host-only" id="btn-open-tuner">🎚️ <span data-i18n="audioTunerBtn">Audio Tuner</span></button>
@@ -208,6 +214,7 @@
             </div>
             <div id="emoji-overlay" class="emoji-overlay"></div>
             <div id="message-overlay" class="message-overlay pos-bottom"></div>
+            <div id="room-score-overlay" class="score-overlay hidden"></div>
           </div>
 
           <div class="player-bar">
@@ -222,6 +229,7 @@
               </div>
               <div class="playback-btns">
                 <button class="btn-secondary host-only" id="btn-play-pause">⏯ <span data-i18n="playBtn">เล่น</span></button>
+                <button class="pill-btn stage-launch host-only" id="btn-finish-score">🏆 <span data-i18n="finishScoreBtn">จบเพลง & ให้คะแนน</span></button>
                 <button class="btn-secondary host-only" id="btn-skip-track">⏭ <span data-i18n="skipBtn">ข้ามเพลง</span></button>
                 <button class="pill-btn" id="btn-mute-toggle">🔊</button>
               </div>
@@ -304,7 +312,8 @@
             <button class="tool-btn" id="btn-save-qr">💾 <span data-i18n="saveQr">เซฟ QR</span></button>
             <button class="tool-btn" id="btn-open-poster">🖨️ <span data-i18n="posterA4">โปสเตอร์ A4</span></button>
             <button class="tool-btn host-only" id="btn-keep-awake">☀️ <span data-i18n="keepAwake">กันจอดับ</span></button>
-            <button class="tool-btn host-only" id="btn-toggle-lock">🔒 <span id="lock-btn-text">ล็อกห้อง</span></button>
+            <button class="tool-btn host-only" id="btn-toggle-lock"><span id="lock-btn-icon">🔒</span> <span id="lock-btn-text">ล็อกห้อง</span></button>
+            <button class="tool-btn host-only" id="btn-room-pin">🔑 <span data-i18n="roomPinBtn">รหัส PIN</span></button>
             <button class="tool-btn" id="btn-share-link">📤 <span data-i18n="shareLink">แชร์ลิงก์</span></button>
           </div>
 
@@ -321,21 +330,63 @@
             <button class="queue-tab active" id="tab-upnext">
               <span data-i18n="tabUpNext">คิวถัดไป</span> (<span id="queue-count">0</span>/300)
             </button>
+            <button class="queue-tab" id="tab-pending">
+              <span data-i18n="tabPending">รออนุมัติ</span><span id="pending-badge" class="pending-badge hidden">0</span>
+            </button>
             <button class="queue-tab" id="tab-history">
               <span data-i18n="tabHistory">ประวัติเพลง</span> (<span id="history-count">0</span>)
             </button>
           </div>
 
           <div class="queue-rules host-only" id="queue-rules-bar">
-            <label class="toggle-label">
-              <input type="checkbox" id="toggle-fair-queue" checked />
-              <span data-i18n="fairQueueLabel">Fair Queue (สลับคนขอ)</span>
-            </label>
-            <button class="btn-danger" id="btn-clear-queue" style="padding:4px 10px; font-size:0.75rem;" data-i18n="clearQueueBtn">ล้างคิว</button>
+            <div class="queue-rules-row">
+              <label class="toggle-label">
+                <input type="checkbox" id="toggle-fair-queue" checked />
+                <span data-i18n="fairQueueLabel">Fair Queue (สลับคนขอ)</span>
+              </label>
+              <label class="toggle-label">
+                <input type="checkbox" id="toggle-approval-mode" />
+                <span data-i18n="approvalModeLabel">🛡️ โหมดอนุมัติเพลง</span>
+              </label>
+            </div>
+            <div class="queue-rules-row">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span data-i18n="maxPerGuestLabel">จำกัด/คน:</span>
+                <select id="select-max-per-guest" class="rule-select">
+                  <option value="0" data-i18n="limitUnlimited">ไม่จำกัด</option>
+                  <option value="1" data-i18n="limit1">1 เพลง</option>
+                  <option value="2" data-i18n="limit2">2 เพลง</option>
+                  <option value="3" data-i18n="limit3">3 เพลง</option>
+                  <option value="5" data-i18n="limit5">5 เพลง</option>
+                </select>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span data-i18n="roomTtlLabel">ลบห้องอัตโนมัติ:</span>
+                <select id="select-room-ttl" class="rule-select">
+                  <option value="12" data-i18n="ttl12h">12 ชม.</option>
+                  <option value="24" data-i18n="ttl24h">24 ชม.</option>
+                </select>
+              </div>
+              <button class="btn-danger" id="btn-clear-queue" style="padding:4px 10px; font-size:0.75rem;" data-i18n="clearQueueBtn">ล้างคิว</button>
+            </div>
+          </div>
+
+          <div id="pending-actions-bar" class="hidden" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <span style="font-size:0.8rem; color:var(--orange);" data-i18n="pendingBadgeText">⏳ รอแอดมินอนุมัติ</span>
+            <button class="pill-btn active host-only" id="btn-approve-all" style="padding:5px 12px; font-size:0.76rem;" data-i18n="approveAllBtn">✅ อนุมัติทั้งหมด</button>
           </div>
 
           <div id="queue-list" class="queue-list"></div>
+          <div id="pending-list" class="queue-list hidden"></div>
           <div id="history-list" class="queue-list hidden"></div>
+        </div>
+
+        <!-- Live Karaoke MVP Leaderboard -->
+        <div class="panel-card" id="mvp-leaderboard-card">
+          <div class="panel-header" style="margin-bottom:10px;">
+            <span class="panel-title" data-i18n="mvpTitle">🏆 Live MVP นักร้องยอดเยี่ยม</span>
+          </div>
+          <div id="mvp-list" class="mvp-list"></div>
         </div>
       </div>
     </main>
@@ -349,6 +400,7 @@
         <span class="brand-pill stage-pill" data-i18n="stageLiveBadge">LIVE STAGE</span>
         <span class="meta-chip" id="stage-room-name">MusicK Party</span>
         <span class="meta-chip">👥 <span id="stage-online-count">1</span></span>
+        <span class="meta-chip hidden" id="stage-mvp-pill" style="border-color:rgba(255,212,59,0.5); color:var(--gold);">🏆 MVP: —</span>
         <span class="live-mic-pill hidden" id="stage-live-mic-badge">🔴 LIVE ON MIC: —</span>
       </div>
       <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -370,6 +422,7 @@
         </div>
         <div id="stage-emoji-overlay" class="emoji-overlay"></div>
         <div id="stage-message-overlay" class="message-overlay pos-bottom"></div>
+        <div id="stage-score-overlay" class="score-overlay hidden"></div>
         <button id="stage-unmute-overlay" class="hidden" style="position:absolute; top:20px; left:50%; transform:translateX(-50%); z-index:25; padding:12px 24px; border-radius:999px; background:linear-gradient(120deg, var(--gold), var(--orange)); color:#140c02; font-weight:800; font-size:1rem; box-shadow:0 10px 30px rgba(255,170,0,0.5); border:2px solid #fff;">
           🔊 แตะตรงนี้ 1 ครั้งเพื่อเปิดเสียงเวที (Tap for Stage Audio)
         </button>
@@ -480,6 +533,52 @@
         <div class="tuner-row" style="margin-bottom:0; padding-top:10px; border-top:1px solid var(--border);">
           <label><span>🔊 ความดังเสียงนักร้องสดจากเพื่อนในห้อง</span><span id="val-singer-vol" style="color:var(--green);">100%</span></label>
           <input type="range" id="slider-singer-vol" class="tuner-slider" min="0" max="100" step="5" value="100" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Song Catalog & Personal Request History Modal -->
+  <div id="modal-catalog" class="modal-backdrop hidden">
+    <div class="neon-border modal-box" style="max-width:640px;">
+      <div class="neon-inner" style="padding:22px;">
+        <div class="modal-header">
+          <h3 data-i18n="catalogTitle">📚 คลังเพลงฮิต & ประวัติที่ฉันเคยขอ</h3>
+          <button class="modal-close" data-close-modal="modal-catalog">✕</button>
+        </div>
+        <div class="queue-tabs" style="margin-bottom:10px;">
+          <button class="queue-tab active" id="cat-tab-karaoke" data-i18n="catTabKaraoke">🎤 คาราโอเกะฮิต</button>
+          <button class="queue-tab" id="cat-tab-party" data-i18n="catTabParty">🔥 ปาร์ตี้ / สากล</button>
+          <button class="queue-tab" id="cat-tab-mine" data-i18n="catTabMine">🕒 ที่ฉันเคยขอ</button>
+        </div>
+        <div style="display:flex; gap:8px; margin-bottom:12px;">
+          <input type="text" id="input-catalog-filter" class="input" style="padding:9px 12px;" data-i18n-placeholder="catFilterPlaceholder" placeholder="พิมพ์กรองชื่อเพลง หรือศิลปิน..." />
+          <button type="button" id="btn-clear-my-history" class="btn-danger hidden" style="white-space:nowrap;" data-i18n="catClearMine">ล้างประวัติฉัน</button>
+        </div>
+        <div id="catalog-list" class="queue-list" style="max-height:52vh;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- YouTube Playlist / Batch Import Modal -->
+  <div id="modal-playlist" class="modal-backdrop hidden">
+    <div class="neon-border modal-box" style="max-width:620px;">
+      <div class="neon-inner" style="padding:22px;">
+        <div class="modal-header">
+          <h3 data-i18n="playlistTitle">📋 นำเข้าเพลย์ลิสต์ YouTube / หลายเพลงพร้อมกัน</h3>
+          <button class="modal-close" data-close-modal="modal-playlist">✕</button>
+        </div>
+        <textarea id="input-playlist-source" class="input" rows="3" style="resize:vertical; margin-bottom:10px;" data-i18n-placeholder="playlistPlaceholder" placeholder="วางลิงก์เพลย์ลิสต์ YouTube (?list=PL...) หรือวางลิงก์เพลงหลายบรรทัดพร้อมกัน..."></textarea>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+          <button type="button" class="btn-primary-guest" id="btn-fetch-playlist" style="width:auto; padding:10px 18px;" data-i18n="playlistFetchBtn">ดึงรายการเพลง</button>
+          <button type="button" class="btn-secondary hidden" id="btn-pl-select-all">เลือกทั้งหมด</button>
+          <button type="button" class="btn-secondary hidden" id="btn-pl-select-none">ไม่เลือก</button>
+        </div>
+        <div id="playlist-status-msg" style="font-size:0.82rem; color:var(--muted);"></div>
+        <div id="playlist-preview-list" class="playlist-preview-list hidden"></div>
+        <div class="modal-actions">
+          <button class="btn-secondary" data-close-modal="modal-playlist" data-i18n="closeBtn">ปิด</button>
+          <button class="btn-primary-host hidden" id="btn-import-playlist" style="width:auto; padding:10px 20px;" data-i18n="playlistImportBtn">นำเข้าเพลงที่เลือก</button>
         </div>
       </div>
     </div>
@@ -615,6 +714,36 @@
     </div>
   </div>
 
+  <!-- Room PIN Settings Modal (Admin Only) -->
+  <div id="modal-pin-settings" class="modal-backdrop hidden">
+    <div class="neon-border modal-box" style="max-width:440px;">
+      <div class="neon-inner" style="padding:22px;">
+        <div class="modal-header">
+          <h3 data-i18n="pinModalTitle">🔒 ล็อกห้อง & ตั้งรหัส PIN</h3>
+          <button class="modal-close" data-close-modal="modal-pin-settings">✕</button>
+        </div>
+        <div id="pin-status-box" class="pin-status-box" data-i18n="pinStatusOff">🟢 ห้องเปิดอยู่ — ยังไม่ได้ล็อก/ตั้งรหัส PIN (ใครมีลิงก์เข้าได้ทันที)</div>
+        <div id="pin-current-wrap" class="pin-current-wrap hidden">
+          <span style="font-size:0.8rem; color:var(--muted);" data-i18n="pinCurrentLabel">รหัส PIN ปัจจุบัน:</span>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:6px;">
+            <strong id="pin-current-value" style="font-size:1.5rem; letter-spacing:0.28em; color:var(--gold);">----</strong>
+            <button type="button" class="pill-btn active" id="btn-copy-pin" data-i18n="copyCode">คัดลอกรหัส</button>
+          </div>
+        </div>
+        <form id="form-save-room-pin" class="form-stack" style="margin-top:12px;">
+          <label style="font-size:0.84rem; color:var(--muted);" for="input-set-room-pin" data-i18n="pinInputLabel">ตั้ง / เปลี่ยนรหัส PIN เพื่อล็อกห้อง (4–6 ตัวเลขหรือตัวอักษร)</label>
+          <input type="text" id="input-set-room-pin" class="input input-pin" maxlength="6" inputmode="numeric" autocomplete="off" data-i18n-placeholder="pinInputPlaceholder" placeholder="เช่น 1234" />
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn-secondary" id="btn-random-pin" style="flex:1;" data-i18n="pinRandomBtn">🎲 สุ่ม PIN 4 หลัก</button>
+            <button type="submit" class="btn-primary-host" style="flex:1; width:auto; padding:10px 14px;" data-i18n="pinSaveBtn">🔒 บันทึก & ล็อกห้อง</button>
+          </div>
+          <button type="button" class="btn-danger hidden" id="btn-remove-room-pin" style="width:100%;" data-i18n="pinRemoveBtn">🔓 ปลดล็อก & ยกเลิกรหัส PIN</button>
+        </form>
+        <p style="font-size:0.78rem; color:var(--muted); line-height:1.55; margin-top:14px;" data-i18n="pinHint"></p>
+      </div>
+    </div>
+  </div>
+
   <div id="modal-guide" class="modal-backdrop hidden">
     <div class="neon-border modal-box">
       <div class="neon-inner" style="padding:22px;">
@@ -652,6 +781,7 @@
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
   <script src="https://www.youtube.com/iframe_api"></script>
   <script src="./i18n.js"></script>
+  <script src="./song-catalog.js"></script>
   <script src="./canvas-tools.js"></script>
   <script src="./firebase-config.js"></script>
   <script type="module" src="./app.js"></script>

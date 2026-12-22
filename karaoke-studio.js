@@ -46,9 +46,11 @@ export class KaraokeStudio {
 
     // WebRTC peer connections: peerId -> RTCPeerConnection
     this.peers = new Map();
+    this.peerUnsubs = new Map();
     this.remoteAudios = new Map();
     this.signalUnsubs = [];
     this.activeBroadcaster = null;
+    this.activeBroadcasterSession = '';
 
     // Recording
     this.mediaRecorder = null;
@@ -93,16 +95,23 @@ export class KaraokeStudio {
         audio: {
           deviceId: deviceId ? { exact: deviceId } : undefined,
           echoCancellation: false,
-          noiseSuppression: false, // Off = lowest possible mic hardware latency!
+          noiseSuppression: false, // Off = lowest possible mic hardware latency
           autoGainControl: false,
           channelCount: 1,
-          sampleRate: 48000,
-          latency: 0.005,
+          sampleRate: { ideal: 48000 },
+          latency: { ideal: 0.005 },
         },
       };
-      this.rawStream = await navigator.mediaDevices.getUserMedia(constraints);
+      try {
+        this.rawStream = await navigator.mediaDevices.getUserMedia(constraints);
+      } catch (_) {
+        // Fallback for Bluetooth / strict headsets that reject custom constraints
+        this.rawStream = await navigator.mediaDevices.getUserMedia(
+          deviceId ? { audio: { deviceId: { ideal: deviceId } } } : { audio: true }
+        );
+      }
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      this.audioCtx = new AudioCtx({ latencyHint: 'interactive', sampleRate: 48000 });
+      this.audioCtx = new AudioCtx({ latencyHint: 'interactive' });
       if (this.audioCtx.state === 'suspended') await this.audioCtx.resume();
 
       const ctx = this.audioCtx;
@@ -354,25 +363,30 @@ export class KaraokeStudio {
     // Watch active live singer in room
     const unsubSinger = onValue(ref(db, `rooms/${roomCode}/liveMic`), (snap) => {
       const val = snap.exists() ? snap.val() : null;
+      const sessionKey = val && val.clientId ? `${val.clientId}_${val.startedAt || 0}` : '';
+
+      // If broadcaster restarted their session, tear down stale listener peer connection
+      if (this.activeBroadcasterSession && this.activeBroadcasterSession !== sessionKey && !this.isBroadcasting) {
+        this.closeAllPeers();
+        this.clearRemoteAudios();
+      }
+
       this.activeBroadcaster = val;
+      this.activeBroadcasterSession = sessionKey;
       this.onStatusChange(this.getStatus());
 
       // If someone else is broadcasting and we don't have a connection yet, request their stream
       if (val && val.clientId && val.clientId !== myId && !this.peers.has(val.clientId)) {
-        set(ref(db, `rooms/${roomCode}/webrtc/requests/${myId}`), {
+        const reqRef = ref(db, `rooms/${roomCode}/webrtc/requests/${myId}`);
+        set(reqRef, {
           listenerId: myId,
           singerId: val.clientId,
           ts: Date.now(),
         }).catch(() => {});
+        try { this.fbApi.onDisconnect(reqRef).remove(); } catch (_) {}
       }
       if (!val || val.clientId === myId) {
-        // Close listener peer connections when singer stops
-        for (const [pid, pc] of this.peers.entries()) {
-          if (!this.isBroadcasting) {
-            try { pc.close(); } catch (_) {}
-            this.peers.delete(pid);
-          }
-        }
+        if (!this.isBroadcasting) this.closeAllPeers();
         this.clearRemoteAudios();
       }
     });
@@ -432,7 +446,7 @@ export class KaraokeStudio {
         const c = cSnap.val();
         if (c) pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
       });
-      this.signalUnsubs.push(unsubIce);
+      this.trackPeerUnsub(singerId, unsubIce);
     });
     this.signalUnsubs.push(unsubOffers);
 
@@ -474,13 +488,13 @@ export class KaraokeStudio {
           pc.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: ans.sdp })).catch(() => {});
         }
       });
-      this.signalUnsubs.push(unsubAns);
+      this.trackPeerUnsub(listenerId, unsubAns);
 
       const unsubIce = onChildAdded(ref(db, `rooms/${roomCode}/webrtc/ice/${myId}/${listenerId}`), (cSnap) => {
         const c = cSnap.val();
         if (c) pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
       });
-      this.signalUnsubs.push(unsubIce);
+      this.trackPeerUnsub(listenerId, unsubIce);
     });
     this.signalUnsubs.push(unsubReqs);
   }
@@ -514,18 +528,32 @@ export class KaraokeStudio {
     return true;
   }
 
-  async stopBroadcast() {
-    this.isBroadcasting = false;
+  trackPeerUnsub(peerId, unsub) {
+    if (!this.peerUnsubs.has(peerId)) this.peerUnsubs.set(peerId, []);
+    this.peerUnsubs.get(peerId).push(unsub);
+  }
+
+  closeAllPeers() {
     for (const pc of this.peers.values()) {
       try { pc.close(); } catch (_) {}
     }
     this.peers.clear();
+    for (const list of this.peerUnsubs.values()) {
+      list.forEach((u) => { try { u(); } catch (_) {} });
+    }
+    this.peerUnsubs.clear();
+  }
+
+  async stopBroadcast() {
+    const wasBroadcasting = this.isBroadcasting;
+    this.isBroadcasting = false;
+    this.closeAllPeers();
 
     const roomCode = this.getRoomCode();
     if (this.useFirebase() && this.getDb() && roomCode) {
       const db = this.getDb();
       const { ref, remove } = this.fbApi;
-      if (this.activeBroadcaster?.clientId === this.getClientId()) {
+      if (wasBroadcasting || this.activeBroadcaster?.clientId === this.getClientId()) {
         await remove(ref(db, `rooms/${roomCode}/liveMic`)).catch(() => {});
         await remove(ref(db, `rooms/${roomCode}/webrtc`)).catch(() => {});
       }
@@ -543,12 +571,10 @@ export class KaraokeStudio {
   detachRoomSignaling() {
     this.signalUnsubs.forEach((u) => { try { u(); } catch (_) {} });
     this.signalUnsubs = [];
-    for (const pc of this.peers.values()) {
-      try { pc.close(); } catch (_) {}
-    }
-    this.peers.clear();
+    this.closeAllPeers();
     this.clearRemoteAudios();
     this.activeBroadcaster = null;
+    this.activeBroadcasterSession = '';
   }
 
   getStatus() {

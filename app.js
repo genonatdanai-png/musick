@@ -3,7 +3,7 @@
 
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
 import {
-  getDatabase, ref, set, get, update, push, remove, onValue, onChildAdded, onDisconnect, runTransaction, query, limitToLast
+  getDatabase, ref, set, get, update, push, remove, onValue, onChildAdded, onDisconnect, runTransaction, query, limitToLast, orderByChild, endAt, limitToFirst
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js';
 import { KaraokeStudio } from './karaoke-studio.js';
 
@@ -50,6 +50,16 @@ const state = {
   waveRaf: null,
   serverTimeOffset: 0,
   lastSeekTs: 0,
+  activeQueueTab: 'upnext', // 'upnext' | 'pending' | 'history'
+  activeCatalogTab: 'karaoke', // 'karaoke' | 'party' | 'mine'
+  playlistPreviewItems: [],
+  lastIndexSyncTs: 0,
+  lastPruneTs: 0,
+  trackMicBonus: 0,
+  micScoreTimer: null,
+  adminPin: '',
+  pinFailCounts: {},
+  pinLockUntil: {},
 };
 
 function serverNow() {
@@ -132,13 +142,150 @@ async function sha256Hex(str) {
     const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
     return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
   }
-  return str;
+  // Pure-JS non-plaintext fallback for non-HTTPS LAN contexts (never returns raw PIN/token)
+  let h1 = 0xdeadbeef ^ str.length;
+  let h2 = 0x41c6ce57 ^ str.length;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0') +
+         ((h1 ^ h2) >>> 0).toString(16).padStart(8, '0') + ((h1 + h2) >>> 0).toString(16).padStart(8, '0');
+}
+
+function getPinGuard(code) {
+  try {
+    const g = JSON.parse(localStorage.getItem(`musick_pin_guard_${code}`) || 'null');
+    if (g && typeof g === 'object') return g;
+  } catch (_) {}
+  return { fails: 0, lockUntil: 0 };
+}
+
+function setPinGuard(code, guard) {
+  try {
+    if (!guard || (guard.fails === 0 && !guard.lockUntil)) {
+      localStorage.removeItem(`musick_pin_guard_${code}`);
+    } else {
+      localStorage.setItem(`musick_pin_guard_${code}`, JSON.stringify(guard));
+    }
+  } catch (_) {}
+}
+
+function isValidPinFormat(pin) {
+  return /^[A-Za-z0-9]{4,6}$/.test(String(pin || '').trim());
+}
+
+async function hashRoomPin(code, pin) {
+  const cleanCode = String(code || '').toUpperCase().trim();
+  const cleanPin = String(pin || '').trim();
+  return sha256Hex(`musick-pin:${cleanCode}:${cleanPin}`);
+}
+
+function generateRandomPin4() {
+  if (crypto.getRandomValues) {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    return String(1000 + (arr[0] % 9000));
+  }
+  return String(1000 + Math.floor(Math.random() * 9000));
+}
+
+function saveLastRoomLocal(code, hostToken, nickname, adminPin = null) {
+  try {
+    // Persist Admin hostToken & adminPin separately per room so Guest tabs never overwrite them
+    if (hostToken) {
+      localStorage.setItem(`musick_host_token_${code}`, hostToken);
+      if (adminPin === '') localStorage.removeItem(`musick_admin_pin_${code}`);
+      else if (typeof adminPin === 'string' && adminPin.length > 0) {
+        localStorage.setItem(`musick_admin_pin_${code}`, adminPin);
+      }
+    }
+    const dedicatedHostToken = localStorage.getItem(`musick_host_token_${code}`) || null;
+    const prevLast = JSON.parse(localStorage.getItem('musick_last_room') || 'null');
+    const keepHost = Boolean(hostToken) || (prevLast?.code === code && Boolean(dedicatedHostToken));
+    const savedAdminPin = localStorage.getItem(`musick_admin_pin_${code}`) || '';
+    localStorage.setItem('musick_last_room', JSON.stringify({
+      code,
+      hostToken: keepHost ? (hostToken || dedicatedHostToken) : null,
+      nickname: nickname || '',
+      adminPin: keepHost ? savedAdminPin : '',
+      ts: Date.now(),
+    }));
+  } catch (_) {}
+}
+
+function hasStoredHostAccessForRoom(code) {
+  try {
+    const dedicated = localStorage.getItem(`musick_host_token_${code}`);
+    if (dedicated) return dedicated;
+    const last = JSON.parse(localStorage.getItem('musick_last_room') || 'null');
+    if (!last || last.code !== code || !last.hostToken) return null;
+    return last.hostToken;
+  } catch (_) {
+    return null;
+  }
 }
 
 // Prevent Firebase INVALID_KEY crash when nicknames contain . # $ [ ] /
 function sanitizeFbKey(key) {
   const clean = String(key || 'anon').replace(/[.#$\[\]\/]/g, '_').trim().slice(0, 32);
   return clean || 'anon';
+}
+
+function formatDuration(sec) {
+  if (!sec || sec <= 0) return '';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function extractPlaylistId(input) {
+  if (!input) return null;
+  const match = String(input).trim().match(/[?&]list=([a-zA-Z0-9_-]{10,})/);
+  if (match && !match[1].startsWith('RD')) return match[1];
+  if (/^(PL|UU|OL|LL)[a-zA-Z0-9_-]{10,}$/.test(String(input).trim())) return String(input).trim();
+  return null;
+}
+
+function extractAllYouTubeIds(text) {
+  const found = [];
+  const seen = new Set();
+  const lines = String(text || '').split(/[\r\n,\s]+/).filter(Boolean);
+  for (const token of lines) {
+    const id = extractYouTubeVideoId(token);
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      found.push(id);
+    }
+  }
+  return found;
+}
+
+function playScoreChime(score) {
+  if (state.isMuted) return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const notes = score >= 95 ? [523.25, 659.25, 783.99, 1046.5] : [523.25, 659.25, 783.99];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = freq;
+      g.gain.setValueAtTime(0.001, ctx.currentTime + i * 0.09);
+      g.gain.exponentialRampToValueAtTime(0.14, ctx.currentTime + i * 0.09 + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.09 + 0.35);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(ctx.currentTime + i * 0.09);
+      osc.stop(ctx.currentTime + i * 0.09 + 0.38);
+    });
+    setTimeout(() => ctx.close().catch(() => {}), 1500);
+  } catch (_) {}
 }
 
 function safeThumbnailUrl(url, videoId) {
@@ -177,10 +324,16 @@ function applyFairQueue(queue) {
   return result;
 }
 
-function extractYouTubeVideoId(input) {
+function fetchWithTimeout(url, ms = 6000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  return fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(timer));
+}
+
+function extractYouTubeVideoId(input, allowBareId = true) {
   if (!input) return null;
   const trimmed = String(input).trim();
-  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  if (allowBareId && /^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
   try {
     const url = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
     const host = url.hostname.replace(/^www\./, '').toLowerCase();
@@ -264,9 +417,14 @@ function normalizeRoom(raw) {
     createdAt: raw.createdAt || Date.now(),
     lastActivity: raw.lastActivity || Date.now(),
     locked: Boolean(raw.locked),
+    hasPin: Boolean(raw.hasPin && raw.pinHash),
+    pinHash: raw.pinHash || '',
     announcement: raw.announcement || '',
     settings: {
       fairQueue: true,
+      approvalMode: false,
+      maxPerGuest: 0, // 0 = unlimited
+      roomTtlHours: 12, // 12 or 24 hours auto-cleanup
       rhythmLights: 'medium',
       messagesEnabled: true,
       emojisEnabled: true,
@@ -280,6 +438,7 @@ function normalizeRoom(raw) {
     },
     currentTrack: raw.currentTrack || null,
     queue: Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {}),
+    pendingQueue: Array.isArray(raw.pendingQueue) ? raw.pendingQueue : Object.values(raw.pendingQueue || {}),
     history: Array.isArray(raw.history) ? raw.history : Object.values(raw.history || {}),
     playback: raw.playback || { status: 'idle', position: 0, speed: 1, updatedAt: Date.now() },
     participants,
@@ -290,6 +449,7 @@ function normalizeRoom(raw) {
       totalReactions: raw.stats?.totalReactions || 0,
       emojiCounts: raw.stats?.emojiCounts || {},
       requesterCounts: raw.stats?.requesterCounts || {},
+      mvpScores: raw.stats?.mvpScores || {},
     },
   };
 }
@@ -307,74 +467,184 @@ function localWriteRoom(code, roomObj) {
   }
 }
 
-async function dbCreateRoom(name) {
+async function dbCreateRoom(name, initialPin = '') {
   const code = generateRoomCode();
   const hostToken = randomToken();
   const hostTokenHash = await sha256Hex(hostToken);
+  const cleanPin = String(initialPin || '').trim();
+  const hasPin = Boolean(cleanPin && isValidPinFormat(cleanPin));
+  const pinHash = hasPin ? await hashRoomPin(code, cleanPin) : '';
   const roomObj = {
     code,
     name: String(name || 'MusicK Party').trim().slice(0, 40) || 'MusicK Party',
     hostTokenHash,
     createdAt: serverNow(),
     lastActivity: serverNow(),
-    locked: false,
+    locked: hasPin,
+    hasPin,
+    pinHash,
     announcement: '',
     settings: {
-      fairQueue: true, rhythmLights: 'medium', messagesEnabled: true, emojisEnabled: true,
+      fairQueue: true, approvalMode: false, maxPerGuest: 0, roomTtlHours: 12,
+      rhythmLights: 'medium', messagesEnabled: true, emojisEnabled: true,
       messagePosition: 'bottom', messageStyle: 'popup', profanityFilter: true,
       volumeCap: 100, autoFade: true, playbackSpeed: 1,
     },
     currentTrack: null,
     queue: [],
+    pendingQueue: [],
     history: [],
     playback: { status: 'idle', position: 0, speed: 1, updatedAt: serverNow() },
     participants: {},
     kicked: {},
-    stats: { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {} },
+    stats: { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {}, mvpScores: {} },
   };
-  if (state.useFirebase) await set(ref(state.db, `rooms/${code}`), roomObj);
-  else localWriteRoom(code, roomObj);
+  if (state.useFirebase) {
+    await set(ref(state.db, `rooms/${code}`), roomObj);
+    await set(ref(state.db, `roomIndex/${code}`), { code, lastActivity: roomObj.lastActivity }).catch(() => {});
+  } else {
+    localWriteRoom(code, roomObj);
+  }
   return { code, hostToken, room: roomObj };
+}
+
+function isRoomExpired(raw) {
+  if (!raw) return true;
+  const ttlHours = Number(raw.settings?.roomTtlHours) || 12;
+  const ttlMs = ttlHours * 60 * 60 * 1000;
+  const age = serverNow() - (Number(raw.lastActivity) || Number(raw.createdAt) || 0);
+  return age > ttlMs;
 }
 
 async function dbGetRoom(code) {
   if (state.useFirebase) {
     const snap = await get(ref(state.db, `rooms/${code}`));
-    return snap.exists() ? snap.val() : null;
+    if (!snap.exists()) return null;
+    const raw = snap.val();
+    if (isRoomExpired(raw)) {
+      await remove(ref(state.db, `rooms/${code}`)).catch(() => {});
+      await remove(ref(state.db, `roomIndex/${code}`)).catch(() => {});
+      return null;
+    }
+    return raw;
   }
-  return localReadRoom(code);
+  const local = localReadRoom(code);
+  if (local && isRoomExpired(local)) {
+    try { localStorage.removeItem(`musick_demo_room_${code}`); } catch (_) {}
+    return null;
+  }
+  return local;
 }
 
-// Atomic transaction mutation on Firebase to prevent race conditions & never wipe liveMic/webrtc/events!
+// Atomic transaction mutation on Firebase + throttled roomIndex heartbeat
 async function dbMutateRoom(code, mutator) {
   if (state.useFirebase) {
     let result = null;
+    let abortedReason = null;
     await runTransaction(ref(state.db, `rooms/${code}`), (raw) => {
       if (!raw) return raw;
-      const updated = mutator(raw);
+      const updated = mutator(raw, (reason) => { abortedReason = reason; });
       if (!updated) return; // abort transaction cleanly
       updated.lastActivity = serverNow();
       result = updated;
       return updated;
     });
-    return result;
+    if (result && Date.now() - state.lastIndexSyncTs > 60000) {
+      state.lastIndexSyncTs = Date.now();
+      set(ref(state.db, `roomIndex/${code}`), { code, lastActivity: result.lastActivity }).catch(() => {});
+    }
+    return { updated: result, abortedReason };
   }
   const raw = localReadRoom(code);
-  if (!raw) return null;
-  const updated = mutator(raw);
-  if (!updated) return null;
+  if (!raw) return { updated: null, abortedReason: 'NOT_FOUND' };
+  let abortedReason = null;
+  const updated = mutator(raw, (reason) => { abortedReason = reason; });
+  if (!updated) return { updated: null, abortedReason };
   localWriteRoom(code, updated);
-  return updated;
+  return { updated, abortedReason: null };
 }
 
 async function dbSendEvent(code, eventObj) {
   const payload = { ...eventObj, id: randomToken(), ts: serverNow() };
   if (state.useFirebase) {
     await push(ref(state.db, `rooms/${code}/events`), payload);
+    if (Date.now() - state.lastPruneTs > 45000) {
+      state.lastPruneTs = Date.now();
+      pruneRoomStaleData(code).catch(() => {});
+    }
   } else {
     handleLiveEvent(payload);
     if (state.bc) state.bc.postMessage({ type: 'room_event', code, event: payload });
   }
+}
+
+// Auto-prune old events (>30m or >25 items) & stale WebRTC nodes (>15m) inside active rooms
+async function pruneRoomStaleData(code) {
+  if (!state.useFirebase || !state.db || !code) return;
+  try {
+    const evSnap = await get(ref(state.db, `rooms/${code}/events`));
+    if (evSnap.exists()) {
+      const entries = Object.entries(evSnap.val() || {});
+      const cutoff = serverNow() - 30 * 60 * 1000;
+      if (entries.length > 25) {
+        entries.sort((a, b) => (a[1]?.ts || 0) - (b[1]?.ts || 0));
+        const toRemove = entries.slice(0, entries.length - 25);
+        for (const [k] of toRemove) {
+          await remove(ref(state.db, `rooms/${code}/events/${k}`)).catch(() => {});
+        }
+      } else {
+        for (const [k, v] of entries) {
+          if (v?.ts && v.ts < cutoff) {
+            await remove(ref(state.db, `rooms/${code}/events/${k}`)).catch(() => {});
+          }
+        }
+      }
+    }
+    // Prune stale WebRTC signaling if no liveMic is active or mic session is > 2h old
+    const micSnap = await get(ref(state.db, `rooms/${code}/liveMic`));
+    const micVal = micSnap.exists() ? micSnap.val() : null;
+    if (!micVal || (micVal.startedAt && serverNow() - micVal.startedAt > 2 * 60 * 60 * 1000)) {
+      await remove(ref(state.db, `rooms/${code}/webrtc`)).catch(() => {});
+      if (micVal) await remove(ref(state.db, `rooms/${code}/liveMic`)).catch(() => {});
+    }
+  } catch (_) {}
+}
+
+// Auto-cleanup inactive rooms (>12-24h) across Firebase roomIndex & localStorage
+async function cleanupExpiredRooms() {
+  const lastRun = Number(localStorage.getItem('musick_last_janitor_ts') || '0');
+  if (Date.now() - lastRun < 10 * 60 * 1000) return;
+  localStorage.setItem('musick_last_janitor_ts', String(Date.now()));
+
+  // Local Demo sweep
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('musick_demo_room_')) {
+        const raw = JSON.parse(localStorage.getItem(k) || 'null');
+        if (isRoomExpired(raw)) localStorage.removeItem(k);
+      }
+    }
+  } catch (_) {}
+
+  if (!state.useFirebase || !state.db) return;
+  try {
+    const minCutoff = serverNow() - 12 * 60 * 60 * 1000;
+    const staleQuery = query(ref(state.db, 'roomIndex'), orderByChild('lastActivity'), endAt(minCutoff), limitToFirst(15));
+    const snap = await get(staleQuery);
+    if (!snap.exists()) return;
+    const items = Object.values(snap.val() || {});
+    for (const entry of items) {
+      if (!entry?.code) continue;
+      const roomSnap = await get(ref(state.db, `rooms/${entry.code}`));
+      if (!roomSnap.exists()) {
+        await remove(ref(state.db, `roomIndex/${entry.code}`)).catch(() => {});
+      } else if (isRoomExpired(roomSnap.val())) {
+        await remove(ref(state.db, `rooms/${entry.code}`)).catch(() => {});
+        await remove(ref(state.db, `roomIndex/${entry.code}`)).catch(() => {});
+      }
+    }
+  } catch (_) {}
 }
 
 function cleanupSubscriptions() {
@@ -394,22 +664,68 @@ function destroyPlayer() {
   const c2 = $('stage-yt-container'); if (c2) c2.innerHTML = '';
 }
 
-async function joinRoom({ code, nickname, hostToken = null, mode = 'auto' }) {
-  const raw = await dbGetRoom(code);
-  if (!raw) { showToast(t('toastRoomNotFound')); return; }
+async function joinRoom({ code, nickname, hostToken = null, mode = 'auto', pin = '' }) {
+  const upperCode = String(code || '').toUpperCase().trim();
+  const raw = await dbGetRoom(upperCode);
+  if (!raw) { showToast(t('toastRoomNotFound')); return { ok: false, reason: 'NOT_FOUND' }; }
+
+  // Allow host's own browser to open Stage Screen smoothly without retyping PIN,
+  // while keeping Guest join flows (#/r/CODE, Card 3) strictly as Guest so PIN is enforced!
+  const storedHostToken = hostToken || (mode === 'stage' ? hasStoredHostAccessForRoom(upperCode, raw) : null);
+  let isHostVerified = false;
+  if (storedHostToken) {
+    const tokenHash = await sha256Hex(storedHostToken);
+    isHostVerified = Boolean(
+      (raw.hostTokenHash && tokenHash === raw.hostTokenHash) ||
+      (raw.hostToken && storedHostToken === raw.hostToken)
+    );
+  }
 
   let role = 'guest';
   if (mode === 'stage') role = 'stage';
-  else if (hostToken) {
-    const tokenHash = await sha256Hex(hostToken);
-    if ((raw.hostTokenHash && tokenHash === raw.hostTokenHash) || (raw.hostToken && hostToken === raw.hostToken)) {
-      role = 'host';
+  else if (isHostVerified) role = 'host';
+
+  // Enforce PIN protection for non-host guests & external stage screens
+  const requiresPin = Boolean(raw.hasPin && raw.pinHash);
+  if (requiresPin && role !== 'host' && !isHostVerified) {
+    const cachedPinHash = sessionStorage.getItem(`musick_pin_ok_${upperCode}`) || '';
+    if (cachedPinHash !== raw.pinHash) {
+      const guard = getPinGuard(upperCode);
+      if (Date.now() < (guard.lockUntil || 0)) {
+        showToast(t('toastPinCooldown'));
+        return { ok: false, reason: 'PIN_COOLDOWN' };
+      }
+      const cleanPin = String(pin || '').trim();
+      if (!cleanPin) {
+        return { ok: false, reason: 'PIN_REQUIRED', raw };
+      }
+      const enteredHash = await hashRoomPin(upperCode, cleanPin);
+      if (enteredHash !== raw.pinHash) {
+        const nextFails = (guard.fails || 0) + 1;
+        if (nextFails >= 5) {
+          setPinGuard(upperCode, { fails: 0, lockUntil: Date.now() + 15000 });
+          showToast(t('toastPinCooldown'));
+        } else {
+          setPinGuard(upperCode, { fails: nextFails, lockUntil: 0 });
+          showToast(t('toastPinWrong'));
+        }
+        return { ok: false, reason: 'WRONG_PIN', raw };
+      }
+      // Valid PIN
+      setPinGuard(upperCode, { fails: 0, lockUntil: 0 });
+      sessionStorage.setItem(`musick_pin_ok_${upperCode}`, raw.pinHash);
     }
   }
 
+  code = upperCode;
   if (role === 'guest') {
-    if (raw.kicked && raw.kicked[state.clientId]) { showToast(t('toastKicked')); return; }
-    if (raw.locked && !(raw.participants && raw.participants[state.clientId])) { showToast(t('toastRoomLocked')); return; }
+    if (raw.kicked && raw.kicked[state.clientId]) { showToast(t('toastKicked')); return { ok: false, reason: 'KICKED' }; }
+    // Allow guests into a locked room once they pass the PIN check above!
+    // Block only if room is hard-locked without any PIN configured.
+    if (raw.locked && !requiresPin && !(raw.participants && raw.participants[state.clientId])) {
+      showToast(t('toastRoomHardLocked'));
+      return { ok: false, reason: 'LOCKED' };
+    }
   }
 
   cleanupSubscriptions();
@@ -417,7 +733,23 @@ async function joinRoom({ code, nickname, hostToken = null, mode = 'auto' }) {
 
   state.role = role;
   state.roomCode = code;
-  state.hostToken = role === 'host' ? hostToken : null;
+  state.hostToken = role === 'host' ? storedHostToken : null;
+  if (role !== 'host') {
+    state.adminPin = '';
+  } else {
+    try {
+      const savedPin = localStorage.getItem(`musick_admin_pin_${code}`) ||
+        (JSON.parse(localStorage.getItem('musick_last_room') || 'null')?.code === code
+          ? JSON.parse(localStorage.getItem('musick_last_room') || 'null')?.adminPin || ''
+          : '');
+      if (savedPin && raw.pinHash) {
+        const verifyHash = await hashRoomPin(code, savedPin);
+        state.adminPin = verifyHash === raw.pinHash ? savedPin : '';
+      } else if (!raw.pinHash) {
+        state.adminPin = '';
+      }
+    } catch (_) {}
+  }
   state.nickname = role === 'stage' ? 'Stage Screen' : (nickname || (role === 'host' ? 'Admin' : 'Guest'));
   // Start Stage muted so browsers allow instant autoplay, then 1-tap unmute banner unlocks full audio!
   state.isMuted = role === 'guest' || role === 'stage';
@@ -459,9 +791,7 @@ async function joinRoom({ code, nickname, hostToken = null, mode = 'auto' }) {
 
   if (role !== 'stage') {
     localStorage.setItem('musick_nickname', state.nickname);
-    localStorage.setItem('musick_last_room', JSON.stringify({
-      code, hostToken: state.hostToken, nickname: state.nickname, ts: Date.now(),
-    }));
+    saveLastRoomLocal(code, state.hostToken, state.nickname, role === 'host' ? state.adminPin : '');
   }
 
   if (role === 'stage') {
@@ -482,6 +812,7 @@ async function joinRoom({ code, nickname, hostToken = null, mode = 'auto' }) {
       if (!state.isMuted) broadcastPlayback();
     }, 1500);
   }
+  return { ok: true, role };
 }
 
 function handleLiveEvent(ev) {
@@ -491,8 +822,12 @@ function handleLiveEvent(ev) {
     spawnFloatingEmoji(ev.emoji);
   } else if (ev.type === 'party_message' && state.room?.settings?.messagesEnabled !== false) {
     spawnPartyMessage(ev.sender, ev.text);
+  } else if (ev.type === 'karaoke_score') {
+    showScoreOverlay(ev);
   } else if (ev.type === 'toast' && ev.key === 'TRACK_ADDED' && state.role !== 'stage') {
     showToast(`🎵 ${ev.actor} ${t('toastAdded')} ${ev.title}`);
+  } else if (ev.type === 'toast' && ev.key === 'TRACK_PENDING' && state.role === 'host') {
+    showToast(`⏳ ${ev.actor} ขอรออนุมัติ: ${ev.title}`);
   }
 }
 
@@ -536,6 +871,7 @@ async function leaveRoom() {
   state.roomCode = null;
   state.room = null;
   state.role = null;
+  state.adminPin = '';
   if (state.wakeLock) { try { state.wakeLock.release(); } catch (_) {} state.wakeLock = null; }
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   location.hash = '';
@@ -545,28 +881,132 @@ async function leaveRoom() {
 
 // ==================== ROOM ACTIONS ====================
 async function addTrackToRoom(track) {
-  if (!state.roomCode) return;
-  const item = {
-    id: randomToken(),
-    videoId: track.videoId,
-    title: String(track.title || `YouTube (${track.videoId})`).slice(0, 140),
-    author: String(track.author || 'YouTube').slice(0, 80),
-    thumbnail: safeThumbnailUrl(track.thumbnail, track.videoId),
-    durationSec: Number(track.durationSec) || 0,
-    addedBy: String(state.nickname || 'Guest').slice(0, 24),
-    addedByClientId: state.clientId,
-    addedAt: serverNow(),
-  };
+  return addTracksBatchToRoom([track]);
+}
 
-  await dbMutateRoom(state.roomCode, (raw) => {
+async function addTracksBatchToRoom(tracks) {
+  if (!state.roomCode || !Array.isArray(tracks) || tracks.length === 0) return { added: 0, pending: 0 };
+  const isHost = state.role === 'host';
+  const senderName = String(state.nickname || 'Guest').slice(0, 24);
+  const items = tracks.slice(0, 40).map((track) => {
+    const clean = {
+      id: randomToken(),
+      videoId: track.videoId,
+      title: String(track.title || `YouTube (${track.videoId})`).slice(0, 140),
+      author: String(track.author || 'YouTube').slice(0, 80),
+      thumbnail: safeThumbnailUrl(track.thumbnail, track.videoId),
+      durationSec: Number(track.durationSec) || 0,
+      addedBy: senderName,
+      addedByClientId: state.clientId,
+      addedAt: serverNow(),
+      reactionCount: 0,
+      micBonus: 0,
+    };
+    if (window.MusicKHistory) window.MusicKHistory.save(clean);
+    return clean;
+  });
+
+  let addedCount = 0;
+  let pendingCount = 0;
+  let firstAddedTitle = '';
+
+  const { updated, abortedReason } = await dbMutateRoom(state.roomCode, (raw, abort) => {
     raw.queue = Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {});
-    if (raw.queue.length >= 300) return null;
-    raw.stats = raw.stats || { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {} };
+    raw.pendingQueue = Array.isArray(raw.pendingQueue) ? raw.pendingQueue : Object.values(raw.pendingQueue || {});
+    raw.stats = raw.stats || { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {}, mvpScores: {} };
     raw.stats.requesterCounts = raw.stats.requesterCounts || {};
+
+    const maxPerGuest = Number(raw.settings?.maxPerGuest) || 0;
+    const approvalMode = Boolean(raw.settings?.approvalMode);
+
+    if (!isHost && maxPerGuest > 0) {
+      const activeByMe =
+        raw.queue.filter((x) => x.addedByClientId === state.clientId).length +
+        raw.pendingQueue.filter((x) => x.addedByClientId === state.clientId).length;
+      if (activeByMe >= maxPerGuest) {
+        abort('QUOTA_REACHED');
+        return null;
+      }
+    }
+
+    const safeKey = sanitizeFbKey(senderName);
+    addedCount = 0;
+    pendingCount = 0;
+
+    for (const item of items) {
+      if (!isHost && maxPerGuest > 0) {
+        const currentMine =
+          raw.queue.filter((x) => x.addedByClientId === state.clientId).length +
+          raw.pendingQueue.filter((x) => x.addedByClientId === state.clientId).length;
+        if (currentMine >= maxPerGuest) break;
+      }
+
+      if (!isHost && approvalMode) {
+        if (raw.pendingQueue.length >= 100) break;
+        raw.pendingQueue.push(item);
+        pendingCount++;
+        if (!firstAddedTitle) firstAddedTitle = item.title;
+      } else {
+        if (raw.queue.length >= 300) break;
+        raw.stats.requesterCounts[safeKey] = (raw.stats.requesterCounts[safeKey] || 0) + 1;
+        if (!raw.currentTrack) {
+          raw.currentTrack = item;
+          raw.playback = { status: 'playing', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: serverNow() };
+        } else {
+          raw.queue.push(item);
+          if (raw.settings?.fairQueue) raw.queue = applyFairQueue(raw.queue);
+        }
+        addedCount++;
+        if (!firstAddedTitle) firstAddedTitle = item.title;
+      }
+    }
+
+    if (addedCount === 0 && pendingCount === 0) {
+      abort('QUEUE_FULL');
+      return null;
+    }
+    return raw;
+  });
+
+  if (abortedReason === 'QUOTA_REACHED') {
+    showToast(t('toastQuotaReached'));
+    return { added: 0, pending: 0 };
+  }
+  if (!updated) return { added: 0, pending: 0 };
+
+  if (pendingCount > 0) {
+    showToast(t('toastPendingApproval'));
+    await dbSendEvent(state.roomCode, { type: 'toast', key: 'TRACK_PENDING', actor: senderName, title: firstAddedTitle });
+  } else if (addedCount > 0) {
+    const label = addedCount > 1 ? `${firstAddedTitle} (+${addedCount - 1})` : firstAddedTitle;
+    await dbSendEvent(state.roomCode, { type: 'toast', key: 'TRACK_ADDED', actor: senderName, title: label });
+  }
+  return { added: addedCount, pending: pendingCount };
+}
+
+async function approvePendingTrack(trackId, playNow = false) {
+  if (state.role !== 'host' || !state.roomCode) return;
+  let approvedItem = null;
+  await dbMutateRoom(state.roomCode, (raw) => {
+    raw.pendingQueue = Array.isArray(raw.pendingQueue) ? raw.pendingQueue : Object.values(raw.pendingQueue || {});
+    raw.queue = Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {});
+    raw.history = Array.isArray(raw.history) ? raw.history : Object.values(raw.history || {});
+    raw.stats = raw.stats || { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {}, mvpScores: {} };
+    raw.stats.requesterCounts = raw.stats.requesterCounts || {};
+
+    const idx = raw.pendingQueue.findIndex((x) => x.id === trackId);
+    if (idx === -1) return null;
+    const [item] = raw.pendingQueue.splice(idx, 1);
+    approvedItem = item;
+
     const safeKey = sanitizeFbKey(item.addedBy);
     raw.stats.requesterCounts[safeKey] = (raw.stats.requesterCounts[safeKey] || 0) + 1;
 
-    if (!raw.currentTrack) {
+    if (playNow) {
+      if (raw.currentTrack) raw.history.unshift({ ...raw.currentTrack, playedAt: serverNow() });
+      raw.currentTrack = item;
+      raw.playback = { status: 'playing', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: serverNow() };
+    } else if (!raw.currentTrack) {
       raw.currentTrack = item;
       raw.playback = { status: 'playing', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: serverNow() };
     } else {
@@ -575,22 +1015,97 @@ async function addTrackToRoom(track) {
     }
     return raw;
   });
-
-  await dbSendEvent(state.roomCode, { type: 'toast', key: 'TRACK_ADDED', actor: item.addedBy, title: item.title });
+  if (approvedItem) showToast(t('toastApproved'));
 }
 
-async function advanceTrack(expectedTrackId = null) {
-  if ((state.role !== 'host' && state.role !== 'stage') || !state.roomCode) return;
+async function rejectPendingTrack(trackId) {
+  if (!state.roomCode) return;
   await dbMutateRoom(state.roomCode, (raw) => {
-    if (expectedTrackId && raw.currentTrack && raw.currentTrack.id !== expectedTrackId) return null;
+    raw.pendingQueue = (Array.isArray(raw.pendingQueue) ? raw.pendingQueue : Object.values(raw.pendingQueue || {}))
+      .filter((x) => x.id !== trackId || (state.role !== 'host' && x.addedByClientId !== state.clientId));
+    return raw;
+  });
+}
+
+async function approveAllPending() {
+  if (state.role !== 'host' || !state.roomCode) return;
+  await dbMutateRoom(state.roomCode, (raw) => {
+    raw.pendingQueue = Array.isArray(raw.pendingQueue) ? raw.pendingQueue : Object.values(raw.pendingQueue || {});
+    if (raw.pendingQueue.length === 0) return null;
     raw.queue = Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {});
+    raw.stats = raw.stats || { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {}, mvpScores: {} };
+    raw.stats.requesterCounts = raw.stats.requesterCounts || {};
+
+    while (raw.pendingQueue.length > 0 && raw.queue.length < 300) {
+      const item = raw.pendingQueue.shift();
+      const safeKey = sanitizeFbKey(item.addedBy);
+      raw.stats.requesterCounts[safeKey] = (raw.stats.requesterCounts[safeKey] || 0) + 1;
+      if (!raw.currentTrack) {
+        raw.currentTrack = item;
+        raw.playback = { status: 'playing', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: serverNow() };
+      } else {
+        raw.queue.push(item);
+      }
+    }
+    if (raw.settings?.fairQueue) raw.queue = applyFairQueue(raw.queue);
+    return raw;
+  });
+  showToast(t('toastApproved'));
+}
+
+function computeKaraokeScore(track) {
+  const reactions = Number(track.reactionCount) || 0;
+  const mic = Number(track.micBonus) || 0;
+  // Deterministic + lively score between 82 and 100 boosted by crowd reactions & mic energy
+  const seed = String(track.id || track.title || '').split('').reduce((a, c) => a + c.charCodeAt(0), 0);
+  const base = 82 + (seed % 5);
+  const rawScore = Math.min(100, base + Math.min(11, reactions * 2) + Math.min(7, mic));
+  const grade = rawScore >= 97 ? 'S+ GOLDEN MIC' : rawScore >= 93 ? 'S SUPERSTAR' : rawScore >= 88 ? 'A+ CROWD FAVORITE' : 'A NICE VOICE';
+  return { score: rawScore, grade, reactions };
+}
+
+async function advanceTrack(expectedTrackId = null, withScore = true) {
+  if ((state.role !== 'host' && state.role !== 'stage') || !state.roomCode) return;
+  let scoreEvent = null;
+
+  await dbMutateRoom(state.roomCode, (raw) => {
+    if (expectedTrackId && (!raw.currentTrack || raw.currentTrack.id !== expectedTrackId)) return null;
+    raw.queue = Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {});
+    if (!raw.currentTrack && raw.queue.length === 0) return null;
     raw.history = Array.isArray(raw.history) ? raw.history : Object.values(raw.history || {});
-    raw.stats = raw.stats || { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {} };
+    raw.stats = raw.stats || { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {}, mvpScores: {} };
+    raw.stats.mvpScores = raw.stats.mvpScores || {};
+
     if (raw.currentTrack) {
-      raw.history.unshift({ ...raw.currentTrack, playedAt: Date.now() });
-      if (raw.history.length > 200) raw.history.pop();
+      const finished = raw.currentTrack;
+      if (withScore) {
+        const res = computeKaraokeScore(finished);
+        finished.finalScore = res.score;
+        finished.grade = res.grade;
+        const singerName = finished.addedBy || 'Singer';
+        const safeKey = sanitizeFbKey(singerName);
+        const prev = raw.stats.mvpScores[safeKey] || { name: singerName, totalScore: 0, bestScore: 0, songs: 0 };
+        raw.stats.mvpScores[safeKey] = {
+          name: singerName,
+          totalScore: prev.totalScore + res.score,
+          bestScore: Math.max(prev.bestScore, res.score),
+          songs: prev.songs + 1,
+          lastTitle: finished.title,
+        };
+        scoreEvent = {
+          type: 'karaoke_score',
+          singer: singerName,
+          title: finished.title,
+          score: res.score,
+          grade: res.grade,
+          reactions: res.reactions,
+        };
+      }
+      raw.history.unshift({ ...finished, playedAt: serverNow() });
+      if (raw.history.length > 100) raw.history.pop();
       raw.stats.totalSongsPlayed = (raw.stats.totalSongsPlayed || 0) + 1;
     }
+
     if (raw.queue.length > 0) {
       raw.currentTrack = raw.queue.shift();
       raw.playback = { status: 'playing', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: serverNow() };
@@ -600,6 +1115,11 @@ async function advanceTrack(expectedTrackId = null) {
     }
     return raw;
   });
+
+  state.trackMicBonus = 0;
+  if (scoreEvent) {
+    await dbSendEvent(state.roomCode, scoreEvent);
+  }
 }
 
 async function playQueueItemNow(trackId) {
@@ -607,14 +1127,17 @@ async function playQueueItemNow(trackId) {
   await dbMutateRoom(state.roomCode, (raw) => {
     raw.queue = Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {});
     raw.history = Array.isArray(raw.history) ? raw.history : Object.values(raw.history || {});
+    raw.stats = raw.stats || { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {}, mvpScores: {} };
     const idx = raw.queue.findIndex((x) => x.id === trackId);
     if (idx === -1) return null;
     const [picked] = raw.queue.splice(idx, 1);
     if (raw.currentTrack) {
-      raw.history.unshift({ ...raw.currentTrack, playedAt: Date.now() });
+      raw.history.unshift({ ...raw.currentTrack, playedAt: serverNow() });
+      if (raw.history.length > 100) raw.history.pop();
+      raw.stats.totalSongsPlayed = (raw.stats.totalSongsPlayed || 0) + 1;
     }
     raw.currentTrack = picked;
-    raw.playback = { status: 'playing', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: Date.now() };
+    raw.playback = { status: 'playing', position: 0, speed: raw.settings?.playbackSpeed || 1, updatedAt: serverNow() };
     return raw;
   });
 }
@@ -719,14 +1242,14 @@ function ensurePlayerAndPlay(track) {
         },
         onStateChange: (e) => {
           if (state.role === 'host' || state.role === 'stage') {
-            if (e.data === window.YT.PlayerState.ENDED) advanceTrack(state.loadedTrackId);
+            if (e.data === window.YT.PlayerState.ENDED) advanceTrack(state.loadedTrackId, true);
             else if (state.role === 'host' && e.data === window.YT.PlayerState.PLAYING) broadcastPlayback('playing');
             else if (state.role === 'host' && e.data === window.YT.PlayerState.PAUSED) broadcastPlayback('paused');
           }
         },
         onError: () => {
           if (state.role === 'host' || state.role === 'stage') {
-            setTimeout(() => advanceTrack(state.loadedTrackId), 1500);
+            setTimeout(() => advanceTrack(state.loadedTrackId, false), 1500);
           }
         },
       },
@@ -871,6 +1394,18 @@ function renderStageScreenUI() {
     unmuteBanner.classList.toggle('hidden', !state.isMuted || !room.currentTrack);
   }
 
+  // Stage MVP Pill
+  const topMvp = getSortedMvpList(room)[0];
+  const stageMvpPill = $('stage-mvp-pill');
+  if (stageMvpPill) {
+    if (topMvp) {
+      stageMvpPill.textContent = `🏆 MVP: ${topMvp.name} (${topMvp.bestScore})`;
+      stageMvpPill.classList.remove('hidden');
+    } else {
+      stageMvpPill.classList.add('hidden');
+    }
+  }
+
   // Now Playing
   if (room.currentTrack) {
     $('stage-now-title').textContent = room.currentTrack.title;
@@ -922,11 +1457,18 @@ function renderRoomUI() {
   $('participant-count-label').textContent = room.participantCount || 1;
   $('guest-muted-banner').classList.toggle('hidden', isHost);
 
-  $('room-lock-status').innerHTML = room.locked
-    ? `🔒 <span>${t('roomLocked')}</span>`
-    : `🔓 <span>${t('roomOpen')}</span>`;
-  $('btn-toggle-lock').classList.toggle('locked', room.locked);
-  $('lock-btn-text').textContent = room.locked ? t('roomOpen') : t('roomLocked');
+  const isLockedOrPin = Boolean(room.locked || room.hasPin);
+  $('room-lock-status').innerHTML = room.hasPin
+    ? `🔒 <span>${t('roomLockedWithPin')}</span>`
+    : room.locked
+      ? `🔒 <span>${t('roomLocked')}</span>`
+      : `🔓 <span>${t('roomOpen')}</span>`;
+  $('btn-toggle-lock').classList.toggle('locked', isLockedOrPin);
+  const lockIcon = $('lock-btn-icon');
+  if (lockIcon) lockIcon.textContent = isLockedOrPin ? '🔓' : '🔒';
+  $('lock-btn-text').textContent = isLockedOrPin ? t('roomUnlockBtn') : t('roomLocked');
+  const pinToolBtn = $('btn-room-pin');
+  if (pinToolBtn) pinToolBtn.classList.toggle('pin-active', Boolean(room.hasPin));
 
   const stageCard = $('stage-card');
   stageCard.classList.remove('rhythm-off', 'rhythm-slow', 'rhythm-medium', 'rhythm-fast');
@@ -940,6 +1482,9 @@ function renderRoomUI() {
   msgOverlay.classList.toggle('pos-bottom', room.settings.messagePosition !== 'top');
 
   $('toggle-fair-queue').checked = Boolean(room.settings.fairQueue);
+  if ($('toggle-approval-mode')) $('toggle-approval-mode').checked = Boolean(room.settings.approvalMode);
+  if ($('select-max-per-guest')) $('select-max-per-guest').value = String(room.settings.maxPerGuest || 0);
+  if ($('select-room-ttl')) $('select-room-ttl').value = String(room.settings.roomTtlHours || 12);
   $('set-emojis-enabled').checked = room.settings.emojisEnabled !== false;
   $('set-messages-enabled').checked = room.settings.messagesEnabled !== false;
   $('set-profanity-filter').checked = room.settings.profanityFilter !== false;
@@ -983,12 +1528,15 @@ function renderRoomUI() {
       const kick = document.createElement('button');
       kick.className = 'kick-x';
       kick.textContent = '✕';
-      kick.onclick = () => dbMutateRoom(state.roomCode, (raw) => {
-        raw.kicked = raw.kicked || {};
-        raw.kicked[p.clientId] = true;
-        if (raw.participants) delete raw.participants[p.clientId];
-        return raw;
-      });
+      kick.onclick = () => {
+        if (state.role !== 'host') return;
+        dbMutateRoom(state.roomCode, (raw) => {
+          raw.kicked = raw.kicked || {};
+          raw.kicked[p.clientId] = true;
+          if (raw.participants) delete raw.participants[p.clientId];
+          return raw;
+        });
+      };
       chip.appendChild(kick);
     }
     pList.appendChild(chip);
@@ -996,8 +1544,111 @@ function renderRoomUI() {
 
   $('queue-count').textContent = room.queue.length;
   $('history-count').textContent = room.history.length;
+  const pendingCount = (room.pendingQueue || []).length;
+  const pendingBadge = $('pending-badge');
+  if (pendingBadge) {
+    pendingBadge.textContent = pendingCount;
+    pendingBadge.classList.toggle('hidden', pendingCount === 0);
+  }
+  const pendingBar = $('pending-actions-bar');
+  if (pendingBar) {
+    pendingBar.classList.toggle('hidden', state.activeQueueTab !== 'pending' || pendingCount === 0);
+  }
   renderQueueList();
+  renderPendingList();
   renderHistoryList();
+  renderMvpLeaderboard();
+}
+
+function getSortedMvpList(room) {
+  return Object.values(room?.stats?.mvpScores || {})
+    .sort((a, b) => (b.bestScore || 0) - (a.bestScore || 0) || (b.totalScore || 0) - (a.totalScore || 0));
+}
+
+function renderMvpLeaderboard() {
+  const list = $('mvp-list');
+  if (!list || !state.room) return;
+  const sorted = getSortedMvpList(state.room).slice(0, 5);
+  list.innerHTML = '';
+  if (sorted.length === 0) {
+    list.innerHTML = `<div class="empty-state" style="padding:14px 8px;">${t('mvpEmpty')}</div>`;
+    return;
+  }
+  const medals = ['🥇', '🥈', '🥉', '4.', '5.'];
+  sorted.forEach((m, idx) => {
+    const row = document.createElement('div');
+    row.className = `mvp-row ${idx === 0 ? 'rank-1' : ''}`;
+    row.innerHTML = `
+      <div style="min-width:0;">
+        <div style="font-weight:700; font-size:0.88rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+          ${medals[idx] || ''} ${escapeHtml(m.name)}
+        </div>
+        <div style="font-size:0.72rem; color:var(--muted);">
+          ${Number(m.songs) || 1} ${state.lang === 'th' ? 'เพลง' : 'songs'} • ${state.lang === 'th' ? 'รวม' : 'total'} ${Number(m.totalScore) || 0}
+        </div>
+      </div>
+      <div class="mvp-score-pill">${Number(m.bestScore) || 0} pts</div>
+    `;
+    list.appendChild(row);
+  });
+}
+
+function showScoreOverlay(ev) {
+  const targets = [$('room-score-overlay'), $('stage-score-overlay')].filter(Boolean);
+  const safeScore = Math.min(100, Math.max(0, Math.round(Number(ev.score) || 90)));
+  const safeReactions = Math.max(0, Math.round(Number(ev.reactions) || 0));
+  playScoreChime(safeScore);
+  targets.forEach((box) => {
+    box.innerHTML = `
+      <div class="score-card-pop">
+        <div class="score-grade">${escapeHtml(ev.grade || 'S SUPERSTAR')}</div>
+        <div style="font-size:0.9rem; color:var(--muted);">${escapeHtml(ev.title || '')}</div>
+        <div class="score-big-num">${safeScore}<span style="font-size:1.3rem;">/100</span></div>
+        <div style="font-size:1rem; font-weight:700; color:#fff;">🎤 ${escapeHtml(ev.singer || 'Singer')}</div>
+        <div style="font-size:0.8rem; color:var(--cyan); margin-top:4px;">🔥 ${safeReactions} Crowd Reactions</div>
+      </div>
+    `;
+    box.classList.remove('hidden');
+  });
+  clearTimeout(state.scoreHideTimer);
+  state.scoreHideTimer = setTimeout(() => {
+    targets.forEach((box) => box.classList.add('hidden'));
+  }, 4800);
+}
+
+function renderPendingList() {
+  const list = $('pending-list');
+  if (!list) return;
+  const pending = state.room?.pendingQueue || [];
+  const isHost = state.role === 'host';
+  list.innerHTML = '';
+  if (pending.length === 0) {
+    list.innerHTML = `<div class="empty-state">${t('emptyPending')}</div>`;
+    return;
+  }
+  pending.forEach((item, idx) => {
+    const row = document.createElement('div');
+    const isMine = item.addedByClientId === state.clientId;
+    row.className = `queue-item ${isMine ? 'is-mine' : ''}`;
+    const canRemove = isHost || isMine;
+    row.innerHTML = `
+      <div class="queue-idx">${idx + 1}</div>
+      <img class="queue-thumb" src="${escapeHtml(safeThumbnailUrl(item.thumbnail, item.videoId))}" alt="" />
+      <div class="queue-info">
+        <div class="queue-title">${escapeHtml(item.title)}</div>
+        <div class="queue-sub">⏳ ${t('requestedBy')} ${escapeHtml(item.addedBy)}</div>
+      </div>
+      <div class="queue-actions">
+        ${isHost ? `<button class="icon-sm-btn" style="background:rgba(34,255,136,0.2); color:var(--green);" data-approve="${item.id}" title="${t('approveBtn')}">✅</button>` : ''}
+        ${isHost ? `<button class="icon-sm-btn" data-approve-now="${item.id}" title="${t('playNowBtn')}">▶</button>` : ''}
+        ${canRemove ? `<button class="icon-sm-btn del" data-reject="${item.id}" title="${t('rejectBtn')}">✕</button>` : ''}
+      </div>
+    `;
+    list.appendChild(row);
+  });
+  list.querySelectorAll('[data-approve]').forEach((b) => { b.onclick = () => approvePendingTrack(b.dataset.approve, false); });
+  list.querySelectorAll('[data-approve-now]').forEach((b) => { b.onclick = () => approvePendingTrack(b.dataset.approveNow, true); });
+  list.querySelectorAll('[data-reject]').forEach((b) => { b.onclick = () => rejectPendingTrack(b.dataset.reject); });
 }
 
 function renderQueueList() {
@@ -1016,7 +1667,7 @@ function renderQueueList() {
     const canDelete = isHost || isMine;
     row.innerHTML = `
       <div class="queue-idx">${idx + 1}</div>
-      <img class="queue-thumb" src="${escapeHtml(item.thumbnail)}" alt="" />
+      <img class="queue-thumb" src="${escapeHtml(safeThumbnailUrl(item.thumbnail, item.videoId))}" alt="" />
       <div class="queue-info">
         <div class="queue-title">${escapeHtml(item.title)}</div>
         <div class="queue-sub">${escapeHtml(item.author)} • ${t('requestedBy')} ${escapeHtml(item.addedBy)}</div>
@@ -1034,16 +1685,21 @@ function renderQueueList() {
     b.onclick = () => playQueueItemNow(b.dataset.now);
   });
   list.querySelectorAll('[data-up]').forEach((b) => {
-    b.onclick = () => dbMutateRoom(state.roomCode, (raw) => {
-      raw.queue = Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {});
-      const idx = raw.queue.findIndex((x) => x.id === b.dataset.up);
-      if (idx > 0) { const [moved] = raw.queue.splice(idx, 1); raw.queue.unshift(moved); }
-      return raw;
-    });
+    b.onclick = () => {
+      if (state.role !== 'host') return;
+      dbMutateRoom(state.roomCode, (raw) => {
+        raw.queue = Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {});
+        const idx = raw.queue.findIndex((x) => x.id === b.dataset.up);
+        if (idx > 0) { const [moved] = raw.queue.splice(idx, 1); raw.queue.unshift(moved); }
+        return raw;
+      });
+    };
   });
   list.querySelectorAll('[data-del]').forEach((b) => {
     b.onclick = () => dbMutateRoom(state.roomCode, (raw) => {
-      raw.queue = (Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {})).filter((x) => x.id !== b.dataset.del);
+      raw.queue = (Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {})).filter(
+        (x) => x.id !== b.dataset.del || (state.role !== 'host' && x.addedByClientId !== state.clientId)
+      );
       return raw;
     });
   });
@@ -1062,7 +1718,7 @@ function renderHistoryList() {
     row.className = 'queue-item';
     row.innerHTML = `
       <div class="queue-idx">${idx + 1}</div>
-      <img class="queue-thumb" src="${escapeHtml(item.thumbnail)}" alt="" />
+      <img class="queue-thumb" src="${escapeHtml(safeThumbnailUrl(item.thumbnail, item.videoId))}" alt="" />
       <div class="queue-info">
         <div class="queue-title">${escapeHtml(item.title)}</div>
         <div class="queue-sub">${escapeHtml(item.author)} • ${t('requestedBy')} ${escapeHtml(item.addedBy)}</div>
@@ -1084,7 +1740,7 @@ function spawnFloatingEmoji(emoji) {
   if (!target) return;
   const el = document.createElement('div');
   el.className = 'floating-emoji';
-  el.textContent = emoji;
+  el.textContent = String(emoji || '').slice(0, 8);
   el.style.left = `${8 + Math.random() * 84}%`;
   target.appendChild(el);
   setTimeout(() => el.remove(), 2900);
@@ -1112,40 +1768,172 @@ function spawnPartyMessage(sender, text) {
   }
 }
 
-// ==================== SEARCH / PASTE YOUTUBE ====================
-async function handleSearchSubmit(e) {
-  e.preventDefault();
-  const q = $('input-search').value.trim();
-  if (!q) return;
+// ==================== IN-APP SEARCH, CATALOG & PLAYLIST IMPORT ====================
+function getLocalCatalogMatches(queryText) {
+  const qLower = String(queryText || '').trim().toLowerCase();
+  if (!qLower) return [];
+  const results = [];
+  const seenIds = new Set();
+  const localPool = [...(window.MusicKHistory ? window.MusicKHistory.load() : []), ...(window.MUSICK_CATALOG || [])];
+  for (const item of localPool) {
+    if (!item || !item.videoId || seenIds.has(item.videoId)) continue;
+    if (`${item.title} ${item.author}`.toLowerCase().includes(qLower)) {
+      seenIds.add(item.videoId);
+      results.push({
+        videoId: item.videoId,
+        title: item.title || `YouTube (${item.videoId})`,
+        author: item.author || 'YouTube',
+        thumbnail: safeThumbnailUrl(item.thumbnail, item.videoId),
+        durationSec: Number(item.durationSec) || 0,
+      });
+      if (results.length >= 6) break;
+    }
+  }
+  return results;
+}
 
-  const videoId = extractYouTubeVideoId(q);
-  if (videoId) {
-    const meta = await resolveVideoMetadata(videoId);
-    await addTrackToRoom(meta);
-    $('input-search').value = '';
-    $('search-dropdown').classList.add('hidden');
-    return;
+async function searchYouTubeTracks(queryText) {
+  const q = String(queryText || '').trim();
+  const qLower = q.toLowerCase();
+  const results = [];
+  const seenIds = new Set();
+  const pushUnique = (item) => {
+    if (!item || !item.videoId || seenIds.has(item.videoId)) return;
+    seenIds.add(item.videoId);
+    results.push({
+      videoId: item.videoId,
+      title: item.title || `YouTube (${item.videoId})`,
+      author: item.author || 'YouTube',
+      thumbnail: safeThumbnailUrl(item.thumbnail, item.videoId),
+      durationSec: Number(item.durationSec) || 0,
+    });
+  };
+
+  // 1. Optional Custom Cloudflare Worker Proxy
+  const proxyUrl = (window.MUSICK_SEARCH_PROXY_URL || '').trim().replace(/\/+$/, '');
+  if (proxyUrl) {
+    try {
+      const r = await fetchWithTimeout(`${proxyUrl}/search?q=${encodeURIComponent(q)}`, 4500);
+      if (r.ok) {
+        const d = await r.json();
+        (d.items || []).forEach(pushUnique);
+      }
+    } catch (_) {}
   }
 
+  // 2. Optional YouTube Data API v3 Key
+  const ytKey = (window.MUSICK_YOUTUBE_API_KEY || '').trim();
+  if (results.length === 0 && ytKey) {
+    try {
+      const api = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=8&q=${encodeURIComponent(q)}&key=${encodeURIComponent(ytKey)}`;
+      const r = await fetchWithTimeout(api, 4500);
+      if (r.ok) {
+        const d = await r.json();
+        (d.items || []).forEach((i) => {
+          if (i.id?.videoId) {
+            pushUnique({
+              videoId: i.id.videoId,
+              title: i.snippet?.title,
+              author: i.snippet?.channelTitle,
+              thumbnail: i.snippet?.thumbnails?.medium?.url,
+            });
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  // 3. Live Zero-Config CORS YouTube Search via Piped (8s timeout via AbortController for full Safari/mobile support)
+  if (results.length === 0) {
+    try {
+      const r = await fetchWithTimeout(`https://api.piped.private.coffee/search?q=${encodeURIComponent(q)}&filter=videos`, 8000);
+      if (r.ok) {
+        const d = await r.json();
+        (d.items || []).slice(0, 8).forEach((item) => {
+          const vid = extractYouTubeVideoId(item.url || '', true);
+          if (vid) {
+            pushUnique({
+              videoId: vid,
+              title: item.title,
+              author: item.uploaderName || 'YouTube',
+              thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+              durationSec: Number(item.duration) || 0,
+            });
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  // 4. Local Catalog & Personal Request History Matches
+  const localPool = [...(window.MusicKHistory ? window.MusicKHistory.load() : []), ...(window.MUSICK_CATALOG || [])];
+  for (const item of localPool) {
+    if (`${item.title} ${item.author}`.toLowerCase().includes(qLower)) {
+      pushUnique(item);
+      if (results.length >= 12) break;
+    }
+  }
+  return results;
+}
+
+let activeSearchSeq = 0;
+let searchDebounceTimer = null;
+let lastRenderedSearchQuery = '';
+
+function renderSearchDropdownResults(cleanQ, items, isLoadingOnline = false) {
   const dd = $('search-dropdown');
-  const ytSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
-  const ytKaraokeUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q + ' karaoke')}`;
+  const ytSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanQ)}`;
+  const ytKaraokeUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanQ + ' karaoke')}`;
+
   dd.classList.remove('hidden');
-  dd.innerHTML = `
-    <div style="padding:8px; display:flex; flex-direction:column; gap:10px;">
-      <div style="font-size:0.84rem; color:var(--muted); line-height:1.5;">
-        ${state.lang === 'th'
-          ? 'กดค้นหาใน YouTube แล้วคัดลอกลิงก์เพลงมาวางได้เลย (ไม่จำกัดโควต้า!)'
-          : 'Open YouTube to find your song, then copy & paste the link here (unlimited!).'}
-      </div>
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <a href="${ytKaraokeUrl}" target="_blank" rel="noopener" class="pill-btn mic-launch" style="text-decoration:none;">🎤 ${state.lang === 'th' ? 'ค้นหาคาราโอเกะ YouTube' : 'YouTube Karaoke'}</a>
-        <a href="${ytSearchUrl}" target="_blank" rel="noopener" class="pill-btn active" style="text-decoration:none;">🔎 ${t('openYtBtn')}</a>
-        <button type="button" class="pill-btn" id="btn-paste-clipboard">📋 ${t('pasteBtn')}</button>
-        <button type="button" class="pill-btn" id="btn-close-search">✕</button>
-      </div>
-    </div>
+  dd.innerHTML = '';
+
+  const header = document.createElement('div');
+  header.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; font-size:0.8rem; color:var(--muted);';
+  let statusText = '';
+  if (isLoadingOnline) {
+    statusText = items.length > 0
+      ? (state.lang === 'th' ? `🔍 พบในคลัง ${items.length} เพลง • กำลังค้นหาเพิ่มจาก YouTube...` : `🔍 ${items.length} local matches • searching YouTube...`)
+      : (state.lang === 'th' ? '🔍 กำลังค้นหาเพลง YouTube...' : '🔍 Searching YouTube...');
+  } else if (items.length > 0) {
+    statusText = state.lang === 'th' ? `พบ ${items.length} เพลง — กด + เพิ่ม เข้าคิวได้เลย` : `Found ${items.length} tracks — tap + Queue`;
+  } else {
+    statusText = state.lang === 'th' ? 'ไม่พบผลลัพธ์ตรงคำค้น — ค้นหาใน YouTube แล้ววางลิงก์ได้' : 'No instant match — open YouTube & paste link';
+  }
+  header.innerHTML = `<span>${statusText}</span><button type="button" id="btn-close-search" class="icon-sm-btn">✕</button>`;
+  dd.appendChild(header);
+
+  // Quick action buttons right at the top so users never have to scroll to find Karaoke/YouTube/Paste!
+  const actionBar = document.createElement('div');
+  actionBar.style.cssText = 'display:flex; gap:6px; flex-wrap:wrap; padding-bottom:8px; margin-bottom:6px; border-bottom:1px solid var(--border);';
+  actionBar.innerHTML = `
+    <a href="${ytKaraokeUrl}" target="_blank" rel="noopener" class="pill-btn mic-launch" style="text-decoration:none; font-size:0.76rem; padding:5px 10px;">🎤 ${state.lang === 'th' ? 'คาราโอเกะ YouTube' : 'YouTube Karaoke'}</a>
+    <a href="${ytSearchUrl}" target="_blank" rel="noopener" class="pill-btn active" style="text-decoration:none; font-size:0.76rem; padding:5px 10px;">🔎 ${t('openYtBtn')}</a>
+    <button type="button" class="pill-btn" id="btn-paste-clipboard" style="font-size:0.76rem; padding:5px 10px;">📋 ${t('pasteBtn')}</button>
   `;
+  dd.appendChild(actionBar);
+
+  items.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'search-result-item';
+    const dur = formatDuration(item.durationSec);
+    row.innerHTML = `
+      <img src="${escapeHtml(item.thumbnail)}" alt="" />
+      <div class="search-result-info">
+        <div class="search-result-title">${escapeHtml(item.title)}</div>
+        <div class="search-result-sub">${escapeHtml(item.author)}${dur ? ` • ${dur}` : ''}</div>
+      </div>
+      <button type="button" class="pill-btn active" style="padding:6px 12px; font-size:0.78rem;">+ ${state.lang === 'th' ? 'เพิ่ม' : 'Queue'}</button>
+    `;
+    row.querySelector('button').onclick = async () => {
+      await addTrackToRoom(item);
+      $('input-search').value = '';
+      lastRenderedSearchQuery = '';
+      dd.classList.add('hidden');
+    };
+    dd.appendChild(row);
+  });
+
   $('btn-paste-clipboard').onclick = async () => {
     try {
       const clip = await navigator.clipboard.readText();
@@ -1153,6 +1941,211 @@ async function handleSearchSubmit(e) {
     } catch (_) { showToast(t('toastInvalidUrl')); }
   };
   $('btn-close-search').onclick = () => dd.classList.add('hidden');
+}
+
+async function runKeywordSearch(q) {
+  const cleanQ = String(q || '').trim();
+  if (!cleanQ) return;
+  const seq = ++activeSearchSeq;
+  lastRenderedSearchQuery = cleanQ;
+
+  // Instantly show local catalog/history matches + quick actions while fetching live YouTube results
+  const localInstant = getLocalCatalogMatches(cleanQ);
+  renderSearchDropdownResults(cleanQ, localInstant, true);
+
+  const items = await searchYouTubeTracks(cleanQ);
+  if (seq !== activeSearchSeq) return; // ignore stale out-of-order responses
+  renderSearchDropdownResults(cleanQ, items, false);
+}
+
+async function handleSearchSubmit(e) {
+  e.preventDefault();
+  clearTimeout(searchDebounceTimer);
+  const q = $('input-search').value.trim();
+  if (!q) return;
+
+  // Check Playlist URL first
+  const plId = extractPlaylistId(q);
+  if (plId && !extractYouTubeVideoId(q, false)) {
+    openModal('modal-playlist');
+    $('input-playlist-source').value = q;
+    fetchPlaylistTracks();
+    $('input-search').value = '';
+    lastRenderedSearchQuery = '';
+    $('search-dropdown').classList.add('hidden');
+    return;
+  }
+
+  // Only treat direct YouTube URLs as instant video IDs (prevents 11-letter words like "TaylorSwift" from breaking search!)
+  const videoId = extractYouTubeVideoId(q, false);
+  if (videoId) {
+    const meta = await resolveVideoMetadata(videoId);
+    await addTrackToRoom(meta);
+    $('input-search').value = '';
+    lastRenderedSearchQuery = '';
+    $('search-dropdown').classList.add('hidden');
+    return;
+  }
+
+  await runKeywordSearch(q);
+}
+
+// ==================== CATALOG & MY REQUEST HISTORY ====================
+function renderCatalogModal() {
+  const list = $('catalog-list');
+  if (!list) return;
+  const tab = state.activeCatalogTab;
+  const filter = ($('input-catalog-filter')?.value || '').trim().toLowerCase();
+  $('btn-clear-my-history').classList.toggle('hidden', tab !== 'mine');
+
+  let pool = [];
+  if (tab === 'mine') {
+    pool = window.MusicKHistory ? window.MusicKHistory.load() : [];
+  } else {
+    pool = (window.MUSICK_CATALOG || []).filter((x) => x.category === tab);
+  }
+  if (filter) {
+    pool = pool.filter((x) => `${x.title} ${x.author}`.toLowerCase().includes(filter));
+  }
+
+  list.innerHTML = '';
+  if (pool.length === 0) {
+    list.innerHTML = `<div class="empty-state">${tab === 'mine' ? t('catEmptyMine') : t('emptyQueue')}</div>`;
+    return;
+  }
+
+  pool.forEach((item, idx) => {
+    const row = document.createElement('div');
+    row.className = 'queue-item';
+    const dur = formatDuration(item.durationSec);
+    row.innerHTML = `
+      <div class="queue-idx">${idx + 1}</div>
+      <img class="queue-thumb" src="${escapeHtml(safeThumbnailUrl(item.thumbnail, item.videoId))}" alt="" />
+      <div class="queue-info">
+        <div class="queue-title">${escapeHtml(item.title)}</div>
+        <div class="queue-sub">${escapeHtml(item.author)}${dur ? ` • ${dur}` : ''}</div>
+      </div>
+      <div class="queue-actions">
+        <button class="pill-btn active" style="padding:6px 12px; font-size:0.78rem;" data-cat-add="${idx}">+ ${state.lang === 'th' ? 'ขอเพลง' : 'Queue'}</button>
+      </div>
+    `;
+    list.appendChild(row);
+  });
+
+  list.querySelectorAll('[data-cat-add]').forEach((btn) => {
+    btn.onclick = async () => {
+      const item = pool[Number(btn.dataset.catAdd)];
+      if (!item) return;
+      const res = await addTrackToRoom(item);
+      if (res && (res.added > 0 || res.pending > 0)) {
+        const orig = btn.textContent;
+        btn.textContent = res.pending > 0 ? '⏳ รออนุมัติ' : '✅ เพิ่มแล้ว';
+        setTimeout(() => { btn.textContent = orig; }, 1200);
+      }
+    };
+  });
+}
+
+// ==================== PLAYLIST & BATCH IMPORT ====================
+async function fetchPlaylistTracks() {
+  const rawInput = ($('input-playlist-source')?.value || '').trim();
+  const statusEl = $('playlist-status-msg');
+  const previewEl = $('playlist-preview-list');
+  const importBtn = $('btn-import-playlist');
+  const selAllBtn = $('btn-pl-select-all');
+  const selNoneBtn = $('btn-pl-select-none');
+  if (!rawInput) return;
+
+  statusEl.textContent = state.lang === 'th' ? '⏳ กำลังดึงรายการเพลง...' : '⏳ Loading playlist tracks...';
+  previewEl.classList.add('hidden');
+  importBtn.classList.add('hidden');
+  selAllBtn.classList.add('hidden');
+  selNoneBtn.classList.add('hidden');
+
+  let items = [];
+  const plId = extractPlaylistId(rawInput);
+
+  if (plId) {
+    const proxyUrl = (window.MUSICK_SEARCH_PROXY_URL || '').trim().replace(/\/+$/, '');
+    if (proxyUrl) {
+      try {
+        const r = await fetchWithTimeout(`${proxyUrl}/playlist?id=${encodeURIComponent(plId)}`, 6000);
+        if (r.ok) { const d = await r.json(); items = d.items || []; }
+      } catch (_) {}
+    }
+    const ytKey = (window.MUSICK_YOUTUBE_API_KEY || '').trim();
+    if (items.length === 0 && ytKey) {
+      try {
+        const api = `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&maxResults=30&playlistId=${encodeURIComponent(plId)}&key=${encodeURIComponent(ytKey)}`;
+        const r = await fetchWithTimeout(api, 6000);
+        if (r.ok) {
+          const d = await r.json();
+          items = (d.items || []).map((i) => ({
+            videoId: i.contentDetails?.videoId || i.snippet?.resourceId?.videoId,
+            title: i.snippet?.title,
+            author: i.snippet?.videoOwnerChannelTitle || i.snippet?.channelTitle || 'YouTube',
+            thumbnail: i.snippet?.thumbnails?.medium?.url,
+            durationSec: 0,
+          })).filter((x) => x.videoId && x.title !== 'Deleted video' && x.title !== 'Private video');
+        }
+      } catch (_) {}
+    }
+    if (items.length === 0) {
+      try {
+        const r = await fetchWithTimeout(`https://api.piped.private.coffee/playlists/${encodeURIComponent(plId)}`, 5000);
+        if (r.ok) {
+          const d = await r.json();
+          items = (d.relatedStreams || []).slice(0, 30).map((s) => {
+            const vid = extractYouTubeVideoId(s.url || '');
+            return vid ? {
+              videoId: vid,
+              title: s.title,
+              author: s.uploaderName || 'YouTube',
+              thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+              durationSec: Number(s.duration) || 0,
+            } : null;
+          }).filter(Boolean);
+        }
+      } catch (_) {}
+    }
+  }
+
+  // Fallback / Direct multi-line YouTube links batch extraction
+  if (items.length === 0) {
+    const ids = extractAllYouTubeIds(rawInput).slice(0, 25);
+    if (ids.length > 0) {
+      items = await Promise.all(ids.map((id) => resolveVideoMetadata(id)));
+    }
+  }
+
+  state.playlistPreviewItems = items;
+  if (items.length === 0) {
+    statusEl.textContent = state.lang === 'th'
+      ? 'ดึงเพลย์ลิสต์อัตโนมัติไม่สำเร็จ (อาจติด CORS ของ YouTube หรือไม่มี Proxy) — แนะนำวางลิงก์เพลงหลายบรรทัดพร้อมกันได้เลยครับ!'
+      : 'Could not auto-fetch this playlist (requires Cloudflare Proxy/API Key or paste multiple video links one per line).';
+    return;
+  }
+
+  statusEl.textContent = state.lang === 'th' ? `พบทั้งหมด ${items.length} เพลง — ติ๊กเลือกเพลงที่ต้องการนำเข้า:` : `Loaded ${items.length} tracks — select tracks to import:`;
+  previewEl.innerHTML = '';
+  items.forEach((item, idx) => {
+    const row = document.createElement('label');
+    row.className = 'playlist-check-row';
+    row.innerHTML = `
+      <input type="checkbox" checked data-pl-idx="${idx}" />
+      <img src="${escapeHtml(safeThumbnailUrl(item.thumbnail, item.videoId))}" style="width:52px; height:32px; object-fit:cover; border-radius:6px;" alt="" />
+      <div style="flex:1; min-width:0;">
+        <div style="font-size:0.84rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(item.title)}</div>
+        <div style="font-size:0.72rem; color:var(--muted);">${escapeHtml(item.author)}</div>
+      </div>
+    `;
+    previewEl.appendChild(row);
+  });
+
+  previewEl.classList.remove('hidden');
+  importBtn.classList.remove('hidden');
+  selAllBtn.classList.remove('hidden');
+  selNoneBtn.classList.remove('hidden');
 }
 
 // ==================== VISUALIZER ====================
@@ -1194,22 +2187,131 @@ function checkRejoinButton() {
   } catch (_) { btn.classList.add('hidden'); }
 }
 
-async function initDirectJoinPage(code) {
+async function initDirectJoinPage(code, mode = 'guest') {
+  const upperCode = String(code || '').toUpperCase().trim();
   showView('view-guest-join');
-  $('direct-join-code').textContent = code;
-  $('input-direct-nickname').value = state.nickname || '';
-  const raw = await dbGetRoom(code);
+  $('direct-join-code').textContent = upperCode;
+  const isStageMode = mode === 'stage';
+  const headingEl = $('direct-join-heading');
+  const nickInput = $('input-direct-nickname');
+  const pinInput = $('input-direct-pin');
+  const pinBadge = $('direct-join-pin-badge');
+  const submitBtn = $('btn-direct-submit');
+
+  if (headingEl) headingEl.textContent = isStageMode ? t('pinStageHeading') : t('guestJoinHeading');
+  if (nickInput) {
+    nickInput.classList.toggle('hidden', isStageMode);
+    nickInput.required = !isStageMode;
+    nickInput.value = state.nickname || '';
+  }
+  if (submitBtn) submitBtn.textContent = isStageMode ? t('pinStageBtn') : t('guestBtn');
+  if (pinInput) {
+    pinInput.value = '';
+    pinInput.classList.add('hidden');
+    pinInput.required = false;
+  }
+  if (pinBadge) pinBadge.classList.add('hidden');
+
+  const raw = await dbGetRoom(upperCode);
   if (!raw) {
     $('direct-join-room-status').textContent = t('guestJoinNotFound');
-  } else {
-    const count = Object.keys(raw.participants || {}).length;
-    const qLen = (Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {})).length;
-    $('direct-join-room-status').textContent = `${raw.name} • 👥 ${count} • 🎵 ${qLen}`;
+    return;
   }
-  $('form-direct-join').onsubmit = (e) => {
+
+  const count = Object.keys(raw.participants || {}).length;
+  const qLen = (Array.isArray(raw.queue) ? raw.queue : Object.values(raw.queue || {})).length;
+  $('direct-join-room-status').textContent = `${raw.name} • 👥 ${count} • 🎵 ${qLen}`;
+
+  const needsPin = Boolean(raw.hasPin && raw.pinHash);
+  if (needsPin) {
+    if (pinBadge) pinBadge.classList.remove('hidden');
+    if (pinInput) {
+      pinInput.classList.remove('hidden');
+      pinInput.required = true;
+      setTimeout(() => pinInput.focus(), 80);
+    }
+  } else if (raw.locked && !isStageMode) {
+    $('direct-join-room-status').textContent = `${raw.name} • ${t('toastRoomHardLocked')}`;
+  }
+
+  $('form-direct-join').onsubmit = async (e) => {
     e.preventDefault();
-    joinRoom({ code, nickname: $('input-direct-nickname').value.trim() || 'Guest' });
+    const res = await joinRoom({
+      code: upperCode,
+      nickname: isStageMode ? 'Stage Screen' : (nickInput.value.trim() || 'Guest'),
+      mode: isStageMode ? 'stage' : 'auto',
+      pin: pinInput ? pinInput.value.trim() : '',
+    });
+    if (res && !res.ok && (res.reason === 'WRONG_PIN' || res.reason === 'PIN_REQUIRED') && pinInput) {
+      pinInput.classList.remove('hidden');
+      pinInput.required = true;
+      pinInput.value = '';
+      pinInput.focus();
+    }
   };
+}
+
+function renderPinSettingsModal() {
+  const hasPin = Boolean(state.room?.hasPin);
+  const statusBox = $('pin-status-box');
+  const currentWrap = $('pin-current-wrap');
+  const currentVal = $('pin-current-value');
+  const removeBtn = $('btn-remove-room-pin');
+  const input = $('input-set-room-pin');
+
+  if (statusBox) {
+    statusBox.classList.toggle('is-on', hasPin);
+    statusBox.textContent = hasPin ? t('pinStatusOn') : t('pinStatusOff');
+  }
+  if (currentWrap && currentVal) {
+    if (hasPin && state.adminPin) {
+      currentVal.textContent = state.adminPin;
+      currentWrap.classList.remove('hidden');
+    } else {
+      currentWrap.classList.add('hidden');
+    }
+  }
+  if (removeBtn) removeBtn.classList.toggle('hidden', !hasPin && !state.room?.locked);
+  if (input) input.value = hasPin && state.adminPin ? state.adminPin : '';
+}
+
+async function setRoomPin(newPin) {
+  if (state.role !== 'host' || !state.roomCode) return false;
+  const cleanPin = String(newPin || '').trim();
+  if (!isValidPinFormat(cleanPin)) {
+    showToast(t('toastPinInvalid'));
+    return false;
+  }
+  const pinHash = await hashRoomPin(state.roomCode, cleanPin);
+  await dbMutateRoom(state.roomCode, (raw) => {
+    raw.hasPin = true;
+    raw.pinHash = pinHash;
+    raw.locked = true;
+    return raw;
+  });
+  state.adminPin = cleanPin;
+  sessionStorage.setItem(`musick_pin_ok_${state.roomCode}`, pinHash);
+  saveLastRoomLocal(state.roomCode, state.hostToken, state.nickname, cleanPin);
+  renderPinSettingsModal();
+  showToast(`${t('toastPinSaved')} (${cleanPin})`);
+  closeModal('modal-pin-settings');
+  return true;
+}
+
+async function clearRoomPin() {
+  if (state.role !== 'host' || !state.roomCode) return;
+  await dbMutateRoom(state.roomCode, (raw) => {
+    raw.hasPin = false;
+    raw.pinHash = '';
+    raw.locked = false;
+    return raw;
+  });
+  state.adminPin = '';
+  sessionStorage.removeItem(`musick_pin_ok_${state.roomCode}`);
+  saveLastRoomLocal(state.roomCode, state.hostToken, state.nickname, '');
+  renderPinSettingsModal();
+  showToast(t('toastPinRemoved'));
+  closeModal('modal-pin-settings');
 }
 
 function bindEvents() {
@@ -1237,12 +2339,19 @@ function bindEvents() {
     });
   });
 
-  // Card 1: Create Room (Admin Deck)
+  // Card 1: Create Room (Admin Deck) with optional PIN
   $('form-create-room').onsubmit = async (e) => {
     e.preventDefault();
     const name = $('input-host-room-name').value.trim() || 'MusicK Party';
     const nickname = $('input-host-nickname').value.trim() || 'Admin DJ';
-    const { code, hostToken } = await dbCreateRoom(name);
+    const pin = ($('input-host-pin')?.value || '').trim();
+    if (pin && !isValidPinFormat(pin)) {
+      showToast(t('toastPinInvalid'));
+      $('input-host-pin')?.focus();
+      return;
+    }
+    const { code, hostToken } = await dbCreateRoom(name, pin);
+    state.adminPin = pin;
     await joinRoom({ code, nickname, hostToken });
   };
 
@@ -1252,7 +2361,14 @@ function bindEvents() {
     createKaraokeBtn.onclick = async () => {
       const name = $('input-host-room-name').value.trim() || 'MusicK Karaoke Room';
       const nickname = $('input-host-nickname').value.trim() || 'Singer';
-      const { code, hostToken } = await dbCreateRoom(name);
+      const pin = ($('input-host-pin')?.value || '').trim();
+      if (pin && !isValidPinFormat(pin)) {
+        showToast(t('toastPinInvalid'));
+        $('input-host-pin')?.focus();
+        return;
+      }
+      const { code, hostToken } = await dbCreateRoom(name, pin);
+      state.adminPin = pin;
       await joinRoom({ code, nickname, hostToken });
       // Auto-open Karaoke Mic Studio and turn on mic + voice return!
       if ($('btn-open-karaoke')) $('btn-open-karaoke').click();
@@ -1263,22 +2379,75 @@ function bindEvents() {
     };
   }
 
-  // Card 2: Open Dedicated Stage Screen
+  // Card 2: Open Dedicated Stage Screen (prompt PIN if protected)
   $('form-open-stage').onsubmit = async (e) => {
     e.preventDefault();
     const code = $('input-stage-code').value.trim().toUpperCase();
     if (code.length < 4) return;
-    await joinRoom({ code, nickname: 'Stage Screen', mode: 'stage' });
+    const res = await joinRoom({ code, nickname: 'Stage Screen', mode: 'stage' });
+    if (res && !res.ok && res.reason === 'PIN_REQUIRED') {
+      initDirectJoinPage(code, 'stage');
+    }
   };
 
-  // Card 3: Join as Party Guest
+  // Card 3: Join as Party Guest (reset hidden required PIN if room code changes; auto-reveal if required)
+  const guestCodeInput = $('input-guest-code');
+  const guestPinInput = $('input-guest-pin');
+  if (guestCodeInput && guestPinInput) {
+    guestCodeInput.addEventListener('input', () => {
+      guestPinInput.required = false;
+      guestPinInput.value = '';
+      guestPinInput.classList.add('hidden');
+    });
+  }
   $('form-join-room').onsubmit = async (e) => {
     e.preventDefault();
     const code = $('input-guest-code').value.trim().toUpperCase();
     const nickname = $('input-guest-nickname').value.trim() || 'Guest';
+    const pinInput = $('input-guest-pin');
+    const pin = pinInput ? pinInput.value.trim() : '';
     if (code.length < 4) return;
-    await joinRoom({ code, nickname });
+    const res = await joinRoom({ code, nickname, pin });
+    if (res && !res.ok && (res.reason === 'PIN_REQUIRED' || res.reason === 'WRONG_PIN')) {
+      if (pinInput) {
+        pinInput.classList.remove('hidden');
+        pinInput.required = true;
+        if (res.reason === 'WRONG_PIN') pinInput.value = '';
+        else showToast(t('toastPinRequired'));
+        pinInput.focus();
+      }
+    }
   };
+
+  // Admin PIN Settings Modal
+  if ($('btn-room-pin')) {
+    $('btn-room-pin').onclick = () => {
+      renderPinSettingsModal();
+      openModal('modal-pin-settings');
+    };
+  }
+  if ($('btn-random-pin')) {
+    $('btn-random-pin').onclick = () => {
+      const inp = $('input-set-room-pin');
+      if (inp) inp.value = generateRandomPin4();
+    };
+  }
+  if ($('btn-copy-pin')) {
+    $('btn-copy-pin').onclick = async () => {
+      if (!state.adminPin) return;
+      await navigator.clipboard.writeText(state.adminPin);
+      showToast(t('toastCopied'));
+    };
+  }
+  if ($('form-save-room-pin')) {
+    $('form-save-room-pin').onsubmit = async (e) => {
+      e.preventDefault();
+      await setRoomPin($('input-set-room-pin')?.value || '');
+    };
+  }
+  if ($('btn-remove-room-pin')) {
+    $('btn-remove-room-pin').onclick = clearRoomPin;
+  }
 
   // Launch Stage Screen from Admin Topbar
   $('btn-launch-stage').onclick = () => {
@@ -1325,8 +2494,11 @@ function bindEvents() {
   $('btn-stage-audio').onclick = () => {
     state.isMuted = !state.isMuted;
     applyAudioSettingsToPlayer();
-    if (!state.isMuted && state.ytPlayer && state.ytPlayer.playVideo) {
-      try { state.ytPlayer.playVideo(); } catch (_) {}
+    if (!state.isMuted) {
+      if (state.ytPlayer && state.ytPlayer.playVideo) {
+        try { state.ytPlayer.playVideo(); } catch (_) {}
+      }
+      if (state.karaoke) state.karaoke.resumeRemoteAudios();
     }
     renderStageScreenUI();
   };
@@ -1336,43 +2508,96 @@ function bindEvents() {
   };
   $('btn-stage-exit').onclick = leaveRoom;
 
-  // Search & Add
+  // Search & Add (Live debounced search while typing + instant refocus + IME-safe + instant submit)
   $('form-search').onsubmit = handleSearchSubmit;
+  let searchComposing = false;
+  const triggerLiveSearchFromInput = () => {
+    const val = $('input-search').value.trim();
+    clearTimeout(searchDebounceTimer);
+    if (!val) {
+      lastRenderedSearchQuery = '';
+      $('search-dropdown').classList.add('hidden');
+      return;
+    }
+    // If a YouTube video or playlist URL is pasted, show a quick 1-click add hint instead of silent blank
+    if (val.includes('http') || val.includes('youtu') || extractYouTubeVideoId(val, false) || extractPlaylistId(val)) {
+      const dd = $('search-dropdown');
+      dd.classList.remove('hidden');
+      dd.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:4px 2px; font-size:0.84rem;">
+        <span>🔗 ${state.lang === 'th' ? 'ตรวจพบลิงก์ YouTube — กด Enter หรือปุ่มเพื่อเพิ่มเข้าคิวทันที' : 'YouTube link detected — press Enter or click to add'}</span>
+        <button type="button" id="btn-instant-add-url" class="pill-btn active" style="padding:5px 12px; font-size:0.78rem;">+ ${state.lang === 'th' ? 'เพิ่มเลย' : 'Add Now'}</button>
+      </div>`;
+      const btn = $('btn-instant-add-url');
+      if (btn) btn.onclick = () => handleSearchSubmit(new Event('submit'));
+      return;
+    }
+    if (val.length < 2) return;
+    searchDebounceTimer = setTimeout(() => runKeywordSearch(val), 280);
+  };
+  $('input-search').addEventListener('compositionstart', () => { searchComposing = true; });
+  $('input-search').addEventListener('compositionend', () => { searchComposing = false; triggerLiveSearchFromInput(); });
+  $('input-search').addEventListener('input', () => {
+    if (searchComposing) return;
+    triggerLiveSearchFromInput();
+  });
+  $('input-search').addEventListener('focus', () => {
+    const val = $('input-search').value.trim();
+    if (val.length < 2) return;
+    const dd = $('search-dropdown');
+    if (val === lastRenderedSearchQuery && dd.children.length > 0) {
+      dd.classList.remove('hidden');
+    } else {
+      triggerLiveSearchFromInput();
+    }
+  });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.search-bar-wrap')) $('search-dropdown').classList.add('hidden');
   });
 
-  // Playback Controls
-  $('btn-play-pause').onclick = () => {
+  // Playback Controls (if Admin is muted while Stage plays, toggle play/pause cleanly without overwriting Stage position)
+  $('btn-play-pause').onclick = async () => {
     if (!state.ytPlayer || !state.room?.currentTrack) return;
     try {
-      if (state.ytPlayer.getPlayerState() === 1) {
+      const ytState = state.ytPlayer.getPlayerState();
+      const willPause = ytState === 1 || state.room?.playback?.status === 'playing';
+      if (willPause) {
         state.ytPlayer.pauseVideo();
-        broadcastPlayback('paused');
       } else {
         state.ytPlayer.playVideo();
-        broadcastPlayback('playing');
+      }
+      if (state.isMuted && state.useFirebase && state.roomCode) {
+        await update(ref(state.db, `rooms/${state.roomCode}/playback`), {
+          status: willPause ? 'paused' : 'playing',
+          updatedAt: serverNow(),
+        });
+      } else {
+        broadcastPlayback(willPause ? 'paused' : 'playing');
       }
     } catch (_) {}
   };
-  $('btn-skip-track').onclick = () => advanceTrack();
+  $('btn-skip-track').onclick = () => advanceTrack(null, false);
+  const finishScoreBtn = $('btn-finish-score');
+  if (finishScoreBtn) finishScoreBtn.onclick = () => advanceTrack(null, true);
   $('btn-mute-toggle').onclick = () => {
     state.isMuted = !state.isMuted;
     applyAudioSettingsToPlayer();
     $('btn-mute-toggle').textContent = state.isMuted ? '🔇' : '🔊';
   };
 
-  // Reactions & Shoutouts
+  // Reactions & Shoutouts (also boost active track Karaoke score!)
   document.querySelectorAll('#emoji-bar .emoji-btn').forEach((btn) => {
     btn.onclick = async () => {
       if (!state.roomCode || state.room?.settings?.emojisEnabled === false) return;
       const emoji = btn.dataset.emoji;
       await dbSendEvent(state.roomCode, { type: 'reaction', emoji, sender: state.nickname });
       dbMutateRoom(state.roomCode, (raw) => {
-        raw.stats = raw.stats || { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {} };
+        raw.stats = raw.stats || { totalSongsPlayed: 0, totalReactions: 0, emojiCounts: {}, requesterCounts: {}, mvpScores: {} };
         raw.stats.totalReactions = (raw.stats.totalReactions || 0) + 1;
         raw.stats.emojiCounts = raw.stats.emojiCounts || {};
         raw.stats.emojiCounts[emoji] = (raw.stats.emojiCounts[emoji] || 0) + 1;
+        if (raw.currentTrack) {
+          raw.currentTrack.reactionCount = (raw.currentTrack.reactionCount || 0) + 1;
+        }
         return raw;
       });
     };
@@ -1393,17 +2618,84 @@ function bindEvents() {
     b.onclick = () => updateRoomSettings({ rhythmLights: b.dataset.rhythm });
   });
 
-  $('tab-upnext').onclick = () => {
-    $('tab-upnext').classList.add('active'); $('tab-history').classList.remove('active');
-    $('queue-list').classList.remove('hidden'); $('history-list').classList.add('hidden');
+  const switchQueueTab = (tabName) => {
+    state.activeQueueTab = tabName;
+    $('tab-upnext').classList.toggle('active', tabName === 'upnext');
+    $('tab-pending').classList.toggle('active', tabName === 'pending');
+    $('tab-history').classList.toggle('active', tabName === 'history');
+    $('queue-list').classList.toggle('hidden', tabName !== 'upnext');
+    $('pending-list').classList.toggle('hidden', tabName !== 'pending');
+    $('history-list').classList.toggle('hidden', tabName !== 'history');
+    const pBar = $('pending-actions-bar');
+    if (pBar) pBar.classList.toggle('hidden', tabName !== 'pending' || !(state.room?.pendingQueue?.length));
   };
-  $('tab-history').onclick = () => {
-    $('tab-history').classList.add('active'); $('tab-upnext').classList.remove('active');
-    $('history-list').classList.remove('hidden'); $('queue-list').classList.add('hidden');
-  };
+  $('tab-upnext').onclick = () => switchQueueTab('upnext');
+  $('tab-pending').onclick = () => switchQueueTab('pending');
+  $('tab-history').onclick = () => switchQueueTab('history');
 
   $('toggle-fair-queue').onchange = (e) => updateRoomSettings({ fairQueue: e.target.checked });
-  $('btn-clear-queue').onclick = () => dbMutateRoom(state.roomCode, (raw) => { raw.queue = []; return raw; });
+  if ($('toggle-approval-mode')) $('toggle-approval-mode').onchange = (e) => updateRoomSettings({ approvalMode: e.target.checked });
+  if ($('select-max-per-guest')) $('select-max-per-guest').onchange = (e) => updateRoomSettings({ maxPerGuest: Number(e.target.value) });
+  if ($('select-room-ttl')) $('select-room-ttl').onchange = (e) => updateRoomSettings({ roomTtlHours: Number(e.target.value) });
+  if ($('btn-approve-all')) $('btn-approve-all').onclick = approveAllPending;
+  $('btn-clear-queue').onclick = () => {
+    if (state.role !== 'host') return;
+    dbMutateRoom(state.roomCode, (raw) => { raw.queue = []; return raw; });
+  };
+
+  // Catalog & Personal Request History Modal
+  if ($('btn-open-catalog')) {
+    $('btn-open-catalog').onclick = () => {
+      openModal('modal-catalog');
+      renderCatalogModal();
+    };
+  }
+  const switchCatTab = (tabName) => {
+    state.activeCatalogTab = tabName;
+    $('cat-tab-karaoke').classList.toggle('active', tabName === 'karaoke');
+    $('cat-tab-party').classList.toggle('active', tabName === 'party');
+    $('cat-tab-mine').classList.toggle('active', tabName === 'mine');
+    renderCatalogModal();
+  };
+  if ($('cat-tab-karaoke')) $('cat-tab-karaoke').onclick = () => switchCatTab('karaoke');
+  if ($('cat-tab-party')) $('cat-tab-party').onclick = () => switchCatTab('party');
+  if ($('cat-tab-mine')) $('cat-tab-mine').onclick = () => switchCatTab('mine');
+  if ($('input-catalog-filter')) $('input-catalog-filter').oninput = () => renderCatalogModal();
+  if ($('btn-clear-my-history')) {
+    $('btn-clear-my-history').onclick = () => {
+      if (window.MusicKHistory) window.MusicKHistory.clear();
+      renderCatalogModal();
+      showToast(t('toastLocalCleared'));
+    };
+  }
+
+  // Playlist / Batch Import Modal
+  if ($('btn-open-playlist')) {
+    $('btn-open-playlist').onclick = () => openModal('modal-playlist');
+  }
+  if ($('btn-fetch-playlist')) $('btn-fetch-playlist').onclick = fetchPlaylistTracks;
+  if ($('btn-pl-select-all')) {
+    $('btn-pl-select-all').onclick = () => {
+      document.querySelectorAll('#playlist-preview-list input[type="checkbox"]').forEach((c) => { c.checked = true; });
+    };
+  }
+  if ($('btn-pl-select-none')) {
+    $('btn-pl-select-none').onclick = () => {
+      document.querySelectorAll('#playlist-preview-list input[type="checkbox"]').forEach((c) => { c.checked = false; });
+    };
+  }
+  if ($('btn-import-playlist')) {
+    $('btn-import-playlist').onclick = async () => {
+      const selected = [];
+      document.querySelectorAll('#playlist-preview-list input[type="checkbox"]:checked').forEach((c) => {
+        const item = state.playlistPreviewItems[Number(c.dataset.plIdx)];
+        if (item) selected.push(item);
+      });
+      if (selected.length === 0) return;
+      await addTracksBatchToRoom(selected);
+      closeModal('modal-playlist');
+    };
+  }
 
   $('btn-copy-code').onclick = async () => { await navigator.clipboard.writeText(state.roomCode || ''); showToast(t('toastCopied')); };
   $('btn-copy-link').onclick = async () => { await navigator.clipboard.writeText(getRoomJoinUrl(state.roomCode)); showToast(t('toastCopied')); };
@@ -1450,7 +2742,18 @@ function bindEvents() {
       catch (_) { showToast('Wake Lock not permitted'); }
     }
   };
-  $('btn-toggle-lock').onclick = () => { if (state.room) updateRoomSettings({ locked: !state.room.locked }); };
+  // Clicking "Lock Room" always requires setting a PIN (so anyone with the PIN can enter).
+  // Clicking "Unlock Room" clears both locked & PIN so the room opens cleanly.
+  $('btn-toggle-lock').onclick = () => {
+    if (!state.room) return;
+    if (state.room.locked || state.room.hasPin) {
+      clearRoomPin();
+    } else {
+      renderPinSettingsModal();
+      openModal('modal-pin-settings');
+      setTimeout(() => $('input-set-room-pin')?.focus(), 80);
+    }
+  };
 
   $('btn-open-tuner').onclick = () => { openModal('modal-tuner'); startVisualizer(); };
   $('tuner-tab-audio').onclick = () => {
@@ -1708,18 +3011,21 @@ function initKaraokeStudio() {
   };
 }
 
-function handleHashRoute() {
+async function handleHashRoute() {
   const stageMatch = location.hash.match(/^#\/stage\/([A-Za-z0-9]{4,8})$/i);
   if (stageMatch) {
     const code = stageMatch[1].toUpperCase();
     if (state.roomCode !== code || state.role !== 'stage') {
-      joinRoom({ code, nickname: 'Stage Screen', mode: 'stage' });
+      const res = await joinRoom({ code, nickname: 'Stage Screen', mode: 'stage' });
+      if (res && !res.ok && res.reason === 'PIN_REQUIRED') {
+        initDirectJoinPage(code, 'stage');
+      }
     }
     return;
   }
   const guestMatch = location.hash.match(/^#\/r\/([A-Za-z0-9]{4,8})$/i);
   if (guestMatch && !state.roomCode) {
-    initDirectJoinPage(guestMatch[1].toUpperCase());
+    initDirectJoinPage(guestMatch[1].toUpperCase(), 'guest');
     return;
   }
   if (!guestMatch && !stageMatch && !state.roomCode) {
@@ -1733,6 +3039,19 @@ function boot() {
   bindEvents();
   applyI18n();
   checkRejoinButton();
+  cleanupExpiredRooms();
+  // Periodic mic activity bonus for Karaoke Scoring while singing
+  state.micScoreTimer = setInterval(() => {
+    if (state.roomCode && state.room?.currentTrack && state.karaoke?.isMicOn && state.karaoke.getLevel() > 0.08) {
+      if ((state.room.currentTrack.micBonus || 0) < 7) {
+        dbMutateRoom(state.roomCode, (raw) => {
+          if (!raw.currentTrack) return null;
+          raw.currentTrack.micBonus = Math.min(7, (raw.currentTrack.micBonus || 0) + 1);
+          return raw;
+        });
+      }
+    }
+  }, 8000);
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }

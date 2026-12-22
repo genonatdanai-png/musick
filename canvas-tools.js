@@ -232,35 +232,55 @@ window.MusicKCanvas = {
       ctx.fillText(st.label, x + boxW / 2, y + 142);
     });
 
-    // Top DJs (Requesters)
+    // Top DJs & Karaoke MVP
     ctx.textAlign = 'left';
     ctx.fillStyle = 'rgba(255,255,255,0.05)';
     this.roundRect(ctx, 88, 575, W - 176, 235, 28);
     ctx.fill();
 
-    ctx.font = '700 30px "Prompt", sans-serif';
-    ctx.fillStyle = theme.accent1;
-    ctx.fillText(lang === 'th' ? '🎧 Top DJs ของงานนี้' : '🎧 Top DJs of the Night', 128, 632);
-
-    const reqEntries = Object.entries(room.stats?.requesterCounts || {})
-      .sort((a, b) => b[1] - a[1])
+    const mvpList = Object.values(room.stats?.mvpScores || {})
+      .sort((a, b) => (b.bestScore || 0) - (a.bestScore || 0) || (b.totalScore || 0) - (a.totalScore || 0))
       .slice(0, 3);
 
-    if (reqEntries.length === 0) {
-      ctx.font = '500 28px "Prompt", sans-serif';
-      ctx.fillStyle = '#9ca3af';
-      ctx.fillText(lang === 'th' ? 'ยังไม่มีข้อมูลการขอเพลง — เริ่มขอเพลงแรกเลย!' : 'No songs requested yet — drop the first track!', 128, 710);
-    } else {
+    if (mvpList.length > 0) {
+      ctx.font = '700 30px "Prompt", sans-serif';
+      ctx.fillStyle = '#ffd43b';
+      ctx.fillText(lang === 'th' ? '🏆 Karaoke MVP คะแนนสูงสุด' : '🏆 Karaoke MVP Leaderboard', 128, 632);
       const medals = ['🥇', '🥈', '🥉'];
-      reqEntries.forEach(([name, count], idx) => {
+      mvpList.forEach((m, idx) => {
         ctx.font = '600 30px "Prompt", sans-serif';
         ctx.fillStyle = '#ffffff';
-        ctx.fillText(`${medals[idx]}  ${name}`, 128, 692 + idx * 46);
+        ctx.fillText(`${medals[idx]}  ${m.name}`, 128, 692 + idx * 46);
         ctx.textAlign = 'right';
         ctx.fillStyle = theme.accent2;
-        ctx.fillText(`${count} ${lang === 'th' ? 'เพลง' : 'tracks'}`, W - 128, 692 + idx * 46);
+        ctx.fillText(`${m.bestScore} pts (${m.songs || 1})`, W - 128, 692 + idx * 46);
         ctx.textAlign = 'left';
       });
+    } else {
+      ctx.font = '700 30px "Prompt", sans-serif';
+      ctx.fillStyle = theme.accent1;
+      ctx.fillText(lang === 'th' ? '🎧 Top DJs ของงานนี้' : '🎧 Top DJs of the Night', 128, 632);
+
+      const reqEntries = Object.entries(room.stats?.requesterCounts || {})
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3);
+
+      if (reqEntries.length === 0) {
+        ctx.font = '500 28px "Prompt", sans-serif';
+        ctx.fillStyle = '#9ca3af';
+        ctx.fillText(lang === 'th' ? 'ยังไม่มีข้อมูลการขอเพลง — เริ่มขอเพลงแรกเลย!' : 'No songs requested yet — drop the first track!', 128, 710);
+      } else {
+        const medals = ['🥇', '🥈', '🥉'];
+        reqEntries.forEach(([name, count], idx) => {
+          ctx.font = '600 30px "Prompt", sans-serif';
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(`${medals[idx]}  ${name}`, 128, 692 + idx * 46);
+          ctx.textAlign = 'right';
+          ctx.fillStyle = theme.accent2;
+          ctx.fillText(`${count} ${lang === 'th' ? 'เพลง' : 'tracks'}`, W - 128, 692 + idx * 46);
+          ctx.textAlign = 'left';
+        });
+      }
     }
 
     // Highlight Tracks

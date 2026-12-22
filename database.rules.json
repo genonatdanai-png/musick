@@ -1,15 +1,66 @@
 {
   "rules": {
-    "rooms": {
+    ".read": false,
+    ".write": false,
+    "roomIndex": {
+      ".read": true,
+      ".indexOn": ["lastActivity"],
       "$roomCode": {
-        ".read": true,
-        ".write": true,
-        ".indexOn": ["lastActivity"]
+        ".write": "$roomCode.matches(/^[A-Z0-9]{4,8}$/)",
+        ".validate": "!newData.exists() || (newData.hasChildren(['code', 'lastActivity']) && newData.child('lastActivity').isNumber())"
       }
     },
-    "metrics": {
-      ".read": true,
-      ".write": true
+    "rooms": {
+      ".read": false,
+      "$roomCode": {
+        ".read": "$roomCode.matches(/^[A-Z0-9]{4,8}$/)",
+        ".write": "$roomCode.matches(/^[A-Z0-9]{4,8}$/)",
+        ".indexOn": ["lastActivity"],
+        "hostTokenHash": {
+          ".validate": "!data.exists() || newData.val() === data.val()"
+        },
+        "createdAt": {
+          ".validate": "!data.exists() || newData.val() === data.val()"
+        },
+        "name": {
+          ".validate": "newData.isString() && newData.val().length <= 50"
+        },
+        "lastActivity": {
+          ".validate": "newData.isNumber()"
+        },
+        "locked": {
+          ".validate": "newData.isBoolean()"
+        },
+        "hasPin": {
+          ".validate": "newData.isBoolean()"
+        },
+        "pinHash": {
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+        },
+        "announcement": {
+          ".validate": "newData.isString() && newData.val().length <= 140"
+        },
+        "liveMic": {
+          ".validate": "!newData.exists() || (newData.hasChildren(['clientId', 'nickname']) && newData.child('nickname').isString() && newData.child('nickname').val().length <= 40)"
+        },
+        "events": {
+          "$eventId": {
+            ".validate": "newData.hasChildren(['id', 'type', 'ts'])",
+            "text": {
+              ".validate": "newData.isString() && newData.val().length <= 140"
+            },
+            "sender": {
+              ".validate": "newData.isString() && newData.val().length <= 40"
+            },
+            "score": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100"
+            },
+            "reactions": {
+              ".validate": "newData.isNumber() && newData.val() >= 0"
+            }
+          }
+        }
+      }
     }
   }
 }
